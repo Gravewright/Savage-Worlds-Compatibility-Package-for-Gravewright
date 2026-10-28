@@ -1,7 +1,7 @@
 {
   "id": "gravewright.savage-worlds",
   "name": "Savage Worlds Compatibility Package for Gravewright",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "Original editable SWADE sheets, item templates and package-owned browser automation for Gravewright VTT 0.2.3. No game content or compendiums.",
   "author": "Gravewright contributors",
   "license": "MIT",
@@ -14,12 +14,12 @@
     "actorTypes": [
       {
         "id": "character",
-        "label": "Character",
+        "label": "Wild Card",
         "labelKey": "actorType.character"
       },
       {
         "id": "npc",
-        "label": "Non-player character",
+        "label": "Extra",
         "labelKey": "actorType.npc"
       }
     ],

@@ -1,10 +1,15 @@
 # Savage Worlds Compatibility Package for Gravewright
 
+New sheets are created as Wild Card or Extra by the GM. Character settings no longer offer a selector to change this kind. Existing saved profiles are preserved.
+
+The 0.1.3 layout update reduces sheet spacing and gives skills a wider column, keeping desktop skill entries in compact table rows. Medium windows stack the overview sections before skills become narrow cards; smaller windows retain all labeled controls. Field text remains at least 12px.
+
+
 ![Savage Worlds Fan Product](assets/branding/savage-worlds-logo.png)
 
 [Português](README.pt-BR.md)
 
-**`gravewright.savage-worlds` 0.1.2** for Gravewright VTT 0.2.3,
+**`gravewright.savage-worlds` 0.1.4** for Gravewright VTT 0.2.3,
 reviewed against the revised 2026 Brazilian SWADE edition. The horizontal header, five tabs and VTT
 palette remain. System models, UI and numerical rules live in this project;
 the host supplies only generic document, dice, card, combat and modal contracts.

@@ -1,5 +1,5 @@
 {
-  "actorType.character": "Character",
+  "actorType.character": "Wild Card",
   "item.nameTooLong": "Use no more than {max} characters in the name.",
   "sheet.createOwned": "Create in sheet",
   "sheet.createOwnedHint": "This item will be available only in this sheet.",
@@ -72,7 +72,7 @@
   "sheet.adjust": "Adjust",
   "sheet.ownedCopy": "Sheet copy",
   "sheet.namePlaceholder": "Character name",
-  "actorType.npc": "Non-player character",
+  "actorType.npc": "Extra",
   "item.type.weapon": "Weapon",
   "item.type.armor": "Armor",
   "item.type.equipment": "Equipment",

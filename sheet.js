@@ -469,7 +469,7 @@ export async function mountActorSheet(block, system = {}) {
   function characterSettings() {
     const node=modal( () => t('rules.characterSettings')),body=el(doc,'div','gws-modal-body'),grid=el(doc,'div','gws-rule-grid');
     body.append(el(doc,'p','gws-field-hint', () => t('rules.settingsHint')),grid);node.append(body);
-    grid.append(toggle('calculation.automatic', () => t('rules.automatic')),choice('profile.kind', () => t('rules.profileKind'),[['wild-card', () => t('rules.wildCard')],['extra', () => t('rules.extra')]]),
+    grid.append(toggle('calculation.automatic', () => t('rules.automatic')),
       choice('profile.role', () => t('rules.profileRole'),[['player', () => t('rules.rolePlayer')],['ally', () => t('rules.roleAlly')],['enemy', () => t('rules.roleEnemy')]]),
       choice('profile.wildDie', () => t('rules.wildDie'),DICE.map(die=>[String(die),`d${die}`])),field('profile.woundCapacity', () => t('rules.woundCapacity'),{number:true,min:0}),
       field('stats.size', () => t('rules.size'),{number:true}),field('stats.basePace', () => t('rules.basePace'),{number:true,min:1}),choice('stats.runningDie', () => t('rules.runningDie'),DICE.map(die=>[String(die),`d${die}`])),toggle('profile.animalSmarts', () => t('rules.animalSmarts')));

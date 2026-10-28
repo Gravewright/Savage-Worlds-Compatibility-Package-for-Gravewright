@@ -1,5 +1,10 @@
 # Savage Worlds Compatibility Package for Gravewright
 
+O GM cria as fichas como Carta Selvagem ou Extra. As configurações da ficha não oferecem mais a escolha desse tipo. Os perfis já salvos são preservados.
+
+A atualização de layout 0.1.3 reduz os espaços da ficha e amplia a coluna de perícias, mantendo suas entradas em linhas compactas no desktop. Janelas médias empilham as seções antes que as perícias virem cartões estreitos; janelas menores mantêm todos os controles identificados. Os textos dos campos continuam com pelo menos 12px.
+
+
 ![Savage Worlds Fan Product](assets/branding/savage-worlds-logo.png)
 
 [English](README.md)

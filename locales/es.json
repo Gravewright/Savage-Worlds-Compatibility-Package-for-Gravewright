@@ -1,5 +1,5 @@
 {
-  "actorType.character": "Personaje",
+  "actorType.character": "Comodín",
   "item.nameTooLong": "Usa un máximo de {max} caracteres en el nombre.",
   "sheet.createOwned": "Crear en la ficha",
   "sheet.createOwnedHint": "Este objeto estará disponible solo en esta ficha.",
@@ -72,7 +72,7 @@
   "sheet.adjust": "Ajustar",
   "sheet.ownedCopy": "Copia de la ficha",
   "sheet.namePlaceholder": "Nombre del personaje",
-  "actorType.npc": "Personaje no jugador",
+  "actorType.npc": "Extra",
   "item.type.weapon": "Arma",
   "item.type.armor": "Armadura",
   "item.type.equipment": "Equipo",
