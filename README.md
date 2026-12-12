@@ -31,21 +31,21 @@ SDK **1.0.0** and its translation API. All runtime code belongs to this browser 
 
 Install from the signed Gravewright Marketplace under **Systems**, or download
 the ZIP and SHA-256 sidecar from the
-[0.1.2 release](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.1.2).
+[0.1.4 release](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.1.4).
 Build this source with `python scripts/build.py`.
 
-1. Install `dist/gravewright-savage-worlds-0.1.2.zip` under **Systems**.
-2. Select **Savage Worlds Compatibility Package for Gravewright 0.1.2** for the
+1. Install `dist/gravewright-savage-worlds-0.1.4.zip` under **Systems**.
+2. Select **Savage Worlds Compatibility Package for Gravewright 0.1.4** for the
    table. Existing tables must explicitly select the new package version.
 3. As GM, open **Extensions → Savage Worlds → Customize** and select or create
    the table's native action deck.
 
-Unpublished local review builds are consolidated into this release. If another
-local 0.1.2 is already installed, first switch affected tables to another
-installed version, remove that local build with native package management, then
-install the public 0.1.2. The host preserves immutable ID/version pairs and will
-reject different bytes for an installed pair. Higher local review versions need
-manual selection of 0.1.2 rather than an automatic update.
+For an existing installation, choose **Update** under Systems, then explicitly
+select 0.1.4 in each affected table and reload its open pages. The host preserves
+immutable package ID/version pairs. If a different local build already uses
+0.1.4, first switch affected tables to another installed version, remove that
+local build through native package management, then install the public archive.
+Keep the previous version installed if it is needed for rollback.
 
 One system package contains sheets, item templates, settings, translations,
 card artwork and duration automation. Package ID, sheet data and table settings

@@ -32,20 +32,21 @@ pacote de sistema para o navegador.
 
 Instale pelo Marketplace assinado do Gravewright em **Sistemas**, ou baixe o ZIP
 e seu SHA-256 na
-[release 0.1.2](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.1.2).
+[release 0.1.4](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.1.4).
 Gere este código com `python scripts/build.py`.
 
-1. Instale `dist/gravewright-savage-worlds-0.1.2.zip` em **Sistemas**.
-2. Selecione **Savage Worlds Compatibility Package for Gravewright 0.1.2** na
+1. Instale `dist/gravewright-savage-worlds-0.1.4.zip` em **Sistemas**.
+2. Selecione **Savage Worlds Compatibility Package for Gravewright 0.1.4** na
    mesa. Mesas existentes precisam selecionar a versão nova explicitamente.
 3. Como mestre, abra **Extensões → Savage Worlds → Personalizar** e selecione ou
    crie o baralho de ação nativo da mesa.
 
-Os builds locais de revisão foram reunidos nesta versão. Se outra 0.1.2 local
-já estiver instalada, selecione outra versão instalada nas mesas afetadas, remova
-aquele build pelo gerenciador nativo e instale a 0.1.2 pública. O host não
-sobrescreve o mesmo ID/versão com bytes diferentes. Builds locais com numeração
-maior exigem selecionar a 0.1.2 manualmente.
+Em uma instalação existente, escolha **Atualizar** em Sistemas, selecione a
+versão 0.1.4 explicitamente em cada mesa afetada e recarregue suas páginas abertas.
+O host preserva pares imutáveis de ID/versão. Se um build local diferente já usar
+0.1.4, selecione outra versão instalada nas mesas afetadas, remova aquele build
+pelo gerenciador nativo e instale o arquivo público. Mantenha a versão anterior
+instalada caso precise retornar a ela.
 
 Um único pacote de sistema reúne fichas, modelos de itens, configurações,
 traduções, imagens de cartas e automações de duração. O ID do sistema, as fichas
