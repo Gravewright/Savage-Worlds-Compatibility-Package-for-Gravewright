@@ -19,7 +19,14 @@ It is included under the permission supplied for this free compatibility package
 separately from the MIT license. The package is not presented as an official,
 endorsed or Pinnacle-managed product. No other official illustrations, books,
 PDFs, rulebook text, setting material, content catalogues or compendiums are
-distributed. Playing-card artwork is original to this package.
+distributed. The playing-card artwork, sheet banner and icons
+are original to Gravewright.
+
+## Fonts
+
+Cinzel (Copyright 2020 The Cinzel Project Authors) and Source Serif 4
+(Copyright 2014 The Source Serif 4 Project Authors) are included under the SIL Open Font License 1.1. The full
+texts are in `assets/fonts/Cinzel-OFL.txt` and `assets/fonts/SourceSerif4-OFL.txt`.
 
 User-authored descriptions, source references and other content remain users'
 own data and are not supplied or licensed by this package.
