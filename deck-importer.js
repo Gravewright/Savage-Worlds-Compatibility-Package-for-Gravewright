@@ -1,6 +1,7 @@
 /** Explicitly import packaged artwork into the native deck service. No combat creates cards. */
 const fail = code => Object.assign(new Error(code), {code});
 const ids = new Set(['ivory','gravewright','adventure']);
+const PARALLEL = 5;
 export function validateDeckCatalog(catalog) {
   if (catalog?.schemaVersion !== 1 || !Array.isArray(catalog.themes) || catalog.themes.length !== 3) throw fail('deck-catalog-invalid');
   const themes = new Set();
@@ -41,16 +42,20 @@ export function createDeckImporter({api, host, assets, storage}) {
       }
       function check() {if (signal?.aborted) throw fail('cancelled');}
       const files = [{path:theme.back,purpose:'card_back'}, ...theme.cards.map(card => ({path:card.front,purpose:'card_front'}))];
-      for (let index = 0; index < files.length; index++) {
-        check(); const file = files[index];
-        if (!saved.value.assets[file.path]) {
-          const bytes = await assets.bytes(file.path); check();
-          const content = new File([bytes], file.path.split('/').at(-1), {type:file.path.endsWith('.webp') ? 'image/webp' : 'image/png'});
-          const uploaded = await host.call('card.asset.upload', {file:content,purpose:file.purpose});
-          if (!uploaded?.assetId) throw fail('invalid_data');
-          await persist({assets:{...saved.value.assets,[file.path]:uploaded.assetId}});
-        }
-        onProgress({completed:index+1,total:files.length,stage:'images'});
+      async function upload(file) {
+        const bytes = await assets.bytes(file.path); check();
+        const content = new File([bytes], file.path.split('/').at(-1), {type:file.path.endsWith('.webp') ? 'image/webp' : 'image/png'});
+        const uploaded = await host.call('card.asset.upload', {file:content,purpose:file.purpose});
+        if (!uploaded?.assetId) throw fail('invalid_data');
+        return [file.path, uploaded.assetId];
+      }
+      for (let index = 0; index < files.length; index += PARALLEL) {
+        check(); const batch = files.slice(index, index + PARALLEL), missing = batch.filter(file => !saved.value.assets[file.path]);
+        const outcomes = await Promise.allSettled(missing.map(upload)), done = outcomes.filter(outcome => outcome.status === 'fulfilled').map(outcome => outcome.value);
+        // Keep every accepted image before reporting a failure in the same batch.
+        if (done.length) await persist({assets:{...saved.value.assets,...Object.fromEntries(done)}});
+        const failed = outcomes.find(outcome => outcome.status === 'rejected'); if (failed) throw failed.reason;
+        onProgress({completed:index+batch.length,total:files.length,stage:'images'});
       }
       check(); onProgress({completed:files.length,total:files.length,stage:'deck'});
       if (!saved.value.definitionId) {

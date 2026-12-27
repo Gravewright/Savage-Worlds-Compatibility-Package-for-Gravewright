@@ -3,7 +3,7 @@ import {el, bindTranslation, bindNameOrder} from './ui.js';
 
 export function itemRulesEditor({doc,t,type,data,changed,canEdit,getLocale,skills=[],pools=[],powers=[]}) {
   const root=el(doc,'section','gws-item-group gws-item-rules'),editable=()=>typeof canEdit==='function'?canEdit():canEdit===true;
-  root.append(el(doc,'h3','', () => t('rules.itemAutomation')),el(doc,'p','gws-field-hint', () => t('rules.modifierHint')));
+  root.append(el(doc,'h3','', () => t('rules.itemAutomation')));
   const grid=el(doc,'div','gws-item-field-grid');root.append(grid);
   function field(path,key,{choices,boolean=false,number=false,min}={}) {
     const wrap=el(doc,'label','gws-field'),node=el(doc,choices?'select':'input');wrap.append(el(doc,'span','', () => t(key)),node);
@@ -40,7 +40,7 @@ export function itemRulesEditor({doc,t,type,data,changed,canEdit,getLocale,skill
   }
   if(type==='arcane-device') {
     const group=el(doc,'div','gws-device-powers');group.append(el(doc,'h4','', () => t('rules.devicePowers')));root.append(group);
-    if(!powers.length)group.append(el(doc,'p','gws-field-hint', () => t('rules.devicePowersHint')));
+    group.hidden=!powers.length;
     for(const power of powers){const label=el(doc,'label','gws-field gws-item-checkbox'),control=el(doc,'input');control.type='checkbox';control.disabled=!editable();control.checked=(data().powerIds || []).includes(power.id);label.dataset.gwsSortName=power.name;
       control.setAttribute('aria-label',power.name);label.append(el(doc,'span','',power.name),control);group.append(label);
       control.onchange=()=>{const current=new Set(data().powerIds || []);if(control.checked)current.add(power.id);else current.delete(power.id);changed('powerIds',[...current]);};

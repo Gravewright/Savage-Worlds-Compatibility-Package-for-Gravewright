@@ -13,8 +13,8 @@ import subprocess
 
 from playwright.sync_api import expect, sync_playwright
 
-from review_server import MODULE, default_archive, host_root
-from swade import fingerprint, start_fixture, open_actor, close_actor, open_item, close_item, read_actor
+from review_server import MODULE, default_archive, host_root, enter
+from swade import edit, edit_item, fingerprint, start_fixture, open_actor, close_actor, open_item, close_item, read_actor
 from tracker import show_tracker
 from customization import open_customization, close_customization
 from branding import NOTICE, PUBLIC_NAME
@@ -26,6 +26,7 @@ ATTRIBUTES = ('agility', 'smarts', 'spirit', 'strength', 'vigor')
 
 def wait_table(page, seed, locale=None):
     expect(page.locator('.game-menubar__presence')).to_have_attribute('data-presence', 'seated', timeout=15000)
+    enter(page)
     page.wait_for_function('!!window.gravewrightActors && !!window.gravewrightItems && !!window.gravewright')
     if locale:
         expect(page.locator('html')).to_have_attribute('lang', locale)
@@ -41,46 +42,35 @@ def wait_table(page, seed, locale=None):
 
 
 def change_language(page, seed, locale):
-    # The official host stores this choice on the authenticated account and
-    # reloads the same table. Browser locale alone must not affect the system.
-    page.locator('.game-menubar__logo').click()
-    page.locator('.house-menu__section').nth(2).click()
-    selector = page.locator('[data-table-language] select[name="locale"]')
-    expect(selector).to_be_visible()
-    expect(selector).to_be_enabled()
-    expect(selector.locator('option')).to_have_count(3)
-    if selector.input_value() == locale:
-        page.locator('.house-menu__close').click()
-    else:
-        with page.expect_navigation(wait_until='domcontentloaded'):
-            selector.select_option(locale)
-    wait_table(page, seed, locale)
+    # The host stores this choice on the authenticated account. Browser locale
+    # alone must not affect the system.
+    status = page.evaluate("""async ({locale, next}) => {
+      const csrf = await (await fetch(document.querySelector('meta[name=gravewright-csrf-url]')?.content || '/__gravewright/csrf')).json();
+      return (await fetch('/inside/language', {method: 'POST', headers: {Accept: 'application/json', [csrf.header]: csrf.token,
+        'Content-Type': 'application/x-www-form-urlencoded'}, body: new URLSearchParams({locale, next})})).status;
+    }""", {'locale': locale, 'next': '/game/' + seed['campaign']})
+    assert status == 200, status
     page.reload()
     wait_table(page, seed, locale)
 
 
-def activate_translator(page, seed, enabled):
-    # Use the owner-facing Installed modules action. Its native transport
-    # obtains a fresh CSRF token and verifies the installed archive.
-    page.goto(seed['base'] + '/inside?section=addons')
-    card = page.locator(f'.module-catalog__card[data-package-id="{seed["translator"]["id"]}"]')
-    button = card.locator('[data-action="global-activation"]')
-    expect(button).to_have_attribute('aria-pressed', str(not enabled).lower())
-    button.click()
-    expect(button).to_have_attribute('aria-pressed', str(enabled).lower(), timeout=15000)
-    page.goto(seed['base'] + '/game/' + seed['campaign'])
-
-
-def assert_actor_labels(page, seed, labels):
+def assert_actor_labels(page, seed, labels, role='gm'):
     window = open_actor(page, seed['actor'])
     sheet = window.locator('.gws-sheet')
     for attribute in ATTRIBUTES:
-        expect(sheet.locator(f'[data-attribute="{attribute}"] h4')).to_have_text(labels[f'attribute.{attribute}'])
-    for tab, key in [('overview', 'sheet.overview'), ('equipment', 'sheet.equipment'),
+        expect(sheet.locator(f'[data-attribute="{attribute}"] small')).to_have_text(labels[f'attribute.{attribute}'])
+    expect(sheet.locator('.gws-banner h2')).to_have_text('Settings')
+    expect(sheet.locator('.gws-identity-line')).to_contain_text('Armor')
+    expect(sheet.locator('[data-gws-vital="wounds"] small')).to_have_text(labels['resource.wounds'])
+    sheet.locator('[data-gws-tab="notes"]').click()
+    expect(sheet.locator('.gws-notes')).to_contain_text('Settings · Action / Ação / Acción')
+    if role != 'gm':
+        assert sheet.locator('[data-gws-path], [data-gws-edit-mode]').count() == 0
+        return window
+    edit(window)
+    for tab, key in [('main', 'sheet.main'), ('gear', 'sheet.equipment'),
                      ('features', 'sheet.features'), ('powers', 'sheet.powers'), ('notes', 'sheet.notes')]:
         expect(sheet.locator(f'[data-gws-tab="{tab}"]')).to_have_text(labels[key])
-    expect(sheet.locator('[data-gws-path="core.name"]')).to_have_value('Settings')
-    expect(sheet.locator('[data-gws-path="identity.concept"]')).to_have_value('Armor')
     edit_name = labels['sheet.editAttribute'].replace('{name}', labels['attribute.agility'])
     sheet.get_by_role('button', name=edit_name, exact=True).click()
     editor = page.locator('.gws-modal').last
@@ -88,39 +78,29 @@ def assert_actor_labels(page, seed, labels):
     expect(editor.locator('.gws-modal-close')).to_have_attribute('aria-label', labels['common.close'])
     expect(editor.locator('label').first).to_contain_text(labels['common.die'])
     editor.locator('.gws-modal-close').click()
-    sheet.locator('[data-gws-tab="powers"]').click()
-    expect(sheet.get_by_text(labels['resource.powerPoints'], exact=True).first).to_be_visible()
-    sheet.locator('[data-gws-tab="notes"]').click()
     expect(sheet.locator('[data-gws-path="notes"]')).to_have_value('Settings · Action / Ação / Acción')
-    sheet.locator('[data-gws-tab="overview"]').click()
     return window
 
 
 def assert_item_labels(page, item, labels):
     window = open_item(page, item['id'])
-    expect(window.locator('[data-gws-item-field="core.name"]')).to_have_value('Settings')
-    expect(window.locator('[data-gws-item-tab="description"]')).to_have_text(labels['item.description'])
-    expect(window.locator('[data-gws-item-tab="details"]')).to_have_text(labels['item.details'])
-    expect(window.locator('[data-gws-item-field="description"]')).to_have_value('Armor')
-    expect(window.locator('[data-gws-item-field="description"]')).to_have_attribute('placeholder', labels['item.descriptionPlaceholder'])
-    window.locator('[data-gws-item-tab="details"]').click()
     expect(window.locator('.gws-item-sheet')).to_contain_text(labels['item.type.weapon'])
+    expect(window.locator('[data-gws-item-text="description"]')).to_contain_text(labels['item.field.description'])
+    expect(window.locator('[data-gws-item-text="description"]')).to_contain_text('Armor')
+    edit_item(window)
+    expect(window.locator('[data-gws-item-field="core.name"]')).to_have_value('Settings')
+    expect(window.locator('[data-gws-item-field="description"]')).to_have_value('Armor')
     close_item(window)
 
 
 def assert_customization_labels(page, labels, output, locale, role='gm'):
     modal = open_customization(page)
     expect(modal.locator('.gws-modal-title h2')).to_have_text(labels['settings.title'])
-    expect(modal.get_by_role('tab', name=labels['settings.decks'], exact=True)).to_be_visible()
-    expect(modal.get_by_role('tab', name=labels['settings.tableRules'], exact=True)).to_be_visible()
     host_language = json.loads(page.locator('#gravewright-language').text_content())
     reset_label = host_language['messages'].get('Reset window layout', 'Reset window layout')
     expect(modal.locator('[data-window-action="reset"]')).to_have_attribute('aria-label', reset_label)
-    expect(modal.locator('[data-window-action="reset"]')).to_have_attribute('title', reset_label)
     for theme in ('ivory', 'gravewright', 'adventure'):
-        expect(modal.get_by_role('heading', name=labels[f'settings.deck.{theme}.title'], exact=True)).to_be_visible()
-    page.screenshot(path=str(output / f'{role}-{locale}-decks.png'))
-    modal.get_by_role('tab', name=labels['settings.tableRules'], exact=True).click()
+        expect(modal.locator(f'[data-gws-theme="{theme}"] strong')).to_have_text(labels[f'settings.deck.{theme}.title'])
     expect(modal.get_by_text(labels['settings.usePowerPoints'], exact=True)).to_be_visible()
     expect(modal.locator('[data-gws-currency-label]')).to_have_value('Credits')
     if role == 'reader':
@@ -159,15 +139,10 @@ def smoke(seed, output):
             wait_table(page, seed, 'en')
             pages[role] = page
         gm, reader = pages['gm'], pages['reader']
-        packages = gm.request.get(seed['base'] + '/api/module-packages').json()
-        installed = next(package for package in packages if package['id'] == 'gravewright.translator')
-        assert installed['version'] == seed['translator']['version'] and installed['globalEnabled'] is True
-        assert gm.locator('[data-table-modules] [data-package-id="gravewright.translator"]').count() == 0
-
         # Save authored content before the language tour, then compare exact
         # document data and versions after every screen and reload.
         window = open_actor(gm, seed['actor'])
-        window.locator('[data-gws-path="core.name"]').fill('Settings')
+        edit(window).locator('[data-gws-path="core.name"]').fill('Settings')
         window.locator('[data-gws-path="identity.concept"]').fill('Armor')
         window.locator('[data-gws-tab="notes"]').click()
         window.locator('[data-gws-path="notes"]').fill('Settings · Action / Ação / Acción')
@@ -178,7 +153,6 @@ def smoke(seed, output):
         item_before = gm.evaluate('async id=>await gravewright.items.get(id)', item['id'])
 
         modal = open_customization(gm)
-        modal.get_by_role('tab', name=catalogs['en']['settings.tableRules'], exact=True).click()
         modal.locator('[data-gws-currency-label]').fill('Credits')
         modal.locator('[data-gws-save]').click()
         expect(modal).to_have_attribute('aria-busy', 'false')
@@ -203,40 +177,21 @@ def smoke(seed, output):
             assert gm.evaluate('async()=>(await gravewright.cards.state()).decks.length') == 0
             reader.reload()
             wait_table(reader, seed, 'es')
-            expect(reader.locator('[data-table-language] select')).to_have_value('es')
 
-        window = assert_actor_labels(reader, seed, catalogs['es'])
-        expect(window.locator('[data-gws-path="core.name"]')).to_have_attribute('readonly', '')
+        window = assert_actor_labels(reader, seed, catalogs['es'], role='reader')
         close_actor(window)
         assert_customization_labels(reader, catalogs['es'], output, 'es', role='reader')
 
-        # Deactivation temporarily restores English without erasing the saved
-        # account choices; reactivation restores both independent languages.
-        change_language(gm, seed, 'pt-BR')
-        activate_translator(gm, seed, False)
-        for page in (gm, reader):
-            page.reload()
-            wait_table(page, seed, 'en')
-            expect(page.locator('[data-table-language] select')).to_be_disabled()
-            expect(page.locator('[data-table-language] option')).to_have_count(1)
-        fallback = assert_actor_labels(gm, seed, catalogs['en'])
-        close_actor(fallback)
-        activate_translator(gm, seed, True)
-        gm.reload()
-        reader.reload()
-        wait_table(gm, seed, 'pt-BR')
-        wait_table(reader, seed, 'es')
         assert read_actor(gm, seed['actor']) == actor_before
         assert gm.evaluate('async id=>await gravewright.items.get(id)', item['id']) == item_before
         assert gm.locator('dialog').count() == 0 and reader.locator('dialog').count() == 0
         assert not errors, errors
         assert not dialogs, dialogs
-        assert all(url.startswith(seed['base']) for url in requests), [url for url in requests if not url.startswith(seed['base'])]
+        assert all(url.removeprefix('blob:').startswith(seed['base']) for url in requests), [url for url in requests if not url.removeprefix('blob:').startswith(seed['base'])]
         browser.close()
     return {'passed': True, 'locales': list(LOCALES), 'officialTranslator': seed['translator'],
             'nativeAccountPreferences': True, 'independentAccounts': True, 'reloadPersistence': True,
             'sheetsItemsTrackerAndCustomization': True, 'authoredDataAndVersionsPreserved': True,
-            'englishFallbackWhenDisabled': True, 'reactivationRestoresChoices': True,
             'exactPermissionNotice': True, 'noAutomaticDeckCreation': True, 'noDialog': True,
             'pageErrors': errors}
 

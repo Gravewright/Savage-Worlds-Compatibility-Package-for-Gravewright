@@ -23,8 +23,9 @@ export function validateSettings(value) {
   return normalizeSettings(value);
 }
 
-export function createSettingsManager({api, storage, signal, pollInterval = 2000}) {
-  let record = null, current = normalizeSettings(), isGM = false, disposed = false, pending, timer;
+export function createSettingsManager({api, storage, signal, pollInterval = 60000}) {
+  const doc = globalThis.document;
+  let record = null, current = normalizeSettings(), isGM = false, disposed = false, pending, timer, checkedAt = 0;
   const listeners = new Set();
   function publish(next) {
     const normalized = normalizeSettings(next?.value), changed = JSON.stringify(normalized) !== JSON.stringify(current) || next?.revision !== record?.revision;
@@ -38,18 +39,26 @@ export function createSettingsManager({api, storage, signal, pollInterval = 2000
     }).finally(() => {pending = undefined;});
     return pending;
   }
+  /** The shared record alone: a change made by another GM reaches this page without any other read. */
+  async function check() {
+    if (pending) return;
+    checkedAt = Date.now();
+    try {const next = await storage.table.get(SETTINGS_KEY); if (!disposed && !pending) publish(next);}
+    catch { /* The next check reads again; open sheets keep the last confirmed rules. */ }
+  }
+  function returned() {if (!doc?.hidden && Date.now() - checkedAt > 5000) void check();}
   async function save(value, {expectedRevision = record?.revision ?? null} = {}) {
     if (!isGM) throw Object.assign(new Error('permission_denied'), {code:'permission_denied'});
     const normalized = validateSettings(value), next = await storage.table.set(SETTINGS_KEY, normalized, {expectedRevision});
     publish(next); return structuredClone(current);
   }
-  function dispose() {disposed = true; clearTimeout(timer); listeners.clear();}
+  function dispose() {disposed = true; clearTimeout(timer); listeners.clear(); doc?.removeEventListener('visibilitychange', returned);}
   function schedule() {
     if (disposed || signal?.aborted || pollInterval <= 0) return;
-    timer = setTimeout(async () => {try {await refresh();} catch { /* Reconnect rereads shared settings; existing sheets retain the last confirmed rules. */ } schedule();}, pollInterval);
+    timer = setTimeout(async () => {if (!doc?.hidden) await check(); schedule();}, pollInterval);
   }
   signal?.addEventListener('abort', dispose, {once:true});
   return {get current(){return structuredClone(current);}, get revision(){return record?.revision ?? null;}, get isGM(){return isGM;},
     refresh, save, subscribe(callback){listeners.add(callback);return () => listeners.delete(callback);},
-    async start(){await refresh();schedule();}, dispose};
+    async start(){await refresh();if (pollInterval > 0) doc?.addEventListener('visibilitychange', returned);schedule();}, dispose};
 }

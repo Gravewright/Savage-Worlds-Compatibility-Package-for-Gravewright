@@ -1,7 +1,8 @@
 /** Sheet actions coordinate native dice and package-owned rules, never host internals. */
 import {ATTRIBUTES, normalizeSheet, cloneData} from './model.js';
 import {derive, traitValue, traitPenalty,weaponAttackPenalty,applyModifiers,modifiersForSheet} from './mechanics.js';
-import {el, icon, bindTranslation, bindNameOrder} from './ui.js';
+import {el, bindTranslation, bindNameOrder} from './ui.js';
+import {weaponSkill} from './sheet-data.js';
 import {alphabeticalRows} from './workflow.js';
 import {traitExpression, interpretTrait, nativeResult, nativeRollWorkflow, keepReroll, actionModifiers, damageExpression, rollOutcome} from './rolls.js';
 import {damageResult, applyDamage, soakAmount, spendBenny, applyFatigue, recoverShaken, recoverStunned,
@@ -234,10 +235,9 @@ export function actorActions(env) {
     });return ui.node;
   }
   function attack(weapon) {
-    const sheet=getSheet(), melee=weapon.data.attackType==='melee';
-    const skills=sheet.skills.filter(row=>row.data.role===(melee?'fighting':'shooting'));
+    const sheet=getSheet(), melee=weapon.data.attackType==='melee', skill=weaponSkill(sheet,weapon);
     const options=[['', () => label('untrained')],...skillsByName(sheet.skills).map(row=>[row.id,row.name])];
-    const node=trait(skills[0]?.data || {die:4,modifier:-2},{label:`${label('attack')} · ${weapon.name}`,labelText:()=>`${label('attack')} · ${weapon.name}`,attack:true,weapon,options,selected:skills[0]?.id || '',
+    const node=trait(skill?.data || {die:4,modifier:-2},{label:`${label('attack')} · ${weapon.name}`,labelText:()=>`${label('attack')} · ${weapon.name}`,attack:true,weapon,options,selected:skill?.id || '',
       target:melee?2:4,modifier:weaponAttackPenalty(sheet,weapon),resolve:id=>{
         const row=getSheet().skills.find(item=>item.id===id);
         return {trait:row?.data || {die:4,modifier:0,untrained:true},skillId:row?.id,attribute:row?.data.attribute,role:row?.data.role,untrained:!row};
@@ -323,29 +323,15 @@ export function actorActions(env) {
         await replaceSheet(snapshot);for(const button of controls)lock(button);bindTranslation(message, 'textContent', () => label('applied'));
       });controls.push(control);
     }
-    if(!devices.length){bindTranslation(ui.error, 'textContent', () => label('devicePowersHint'));ui.error.hidden=false;for(const button of controls)lock(button);}
+    if(!devices.length)for(const button of controls)lock(button);
     return ui.node;
   }
-  function bar() {
-    const node=el(doc,'div','gws-actionbar');
-    const roll=button( () => label('traitRoll'),()=>trait({die:4,modifier:0,untrained:true},{label:label('untrained'),labelText:()=>label('untrained'),untrained:true}),!canEdit());
-    roll.classList.add('gws-action-primary'); roll.prepend(icon(doc,'dice'));
-    const damage=button( () => label('receiveDamage'),incomingDamage,!canEdit());
-    damage.classList.add('gws-action-danger'); damage.prepend(icon(doc,'wound'));
-    const more=button( () => t('common.actions'),()=>{
-      const ui=pane( () => t('common.actions'));
-      ui.form.classList.add('gws-action-options');
-      const choice=(text,run)=>ui.form.append(button(text,async()=>{
-        await ui.node.close(); if(!ui.node.isConnected && canEdit())await run();
-      },!canEdit()));
-      for(const [key,run] of [['runningRoll',running],['rest',rest],['fatigueGain',()=>replaceSheet(applyFatigue(getSheet()))]])choice( () => label(key),run);
-      for(const key of ['support','test','heal','stabilize'])choice( () => t(`target.${key}`),()=>targets[key]());
-      choice( () => t('rules.recover.natural'),()=>recovery('natural'));
-      if(getRules().noPowerPoints!==true)choice( () => t('rules.deviceAdjustments'),()=>{if(getRules().noPowerPoints!==true)return deviceAdjustments();});
-    },!canEdit());
-    more.classList.add('gws-action-menu'); more.setAttribute('aria-haspopup','dialog');
-    node.append(roll,damage,more);
-    return node;
-  }
-  return {attribute,skill,trait,recovery,escape,damage,incomingDamage,attack,cast,maintain,end,rest,running,bar};
+  const untrained=()=>trait({die:4,modifier:0,untrained:true},{label:label('untrained'),labelText:()=>label('untrained'),untrained:true});
+  /** The two everyday actions, and the floating menu with the others. */
+  const main=()=>[{id:'trait',label:label('traitRoll'),glyph:'dice',run:untrained},{id:'damage',label:label('receiveDamage'),glyph:'wound',run:incomingDamage}];
+  const more=()=>[...['support','test','heal','stabilize'].map(id=>({id,label:t(`target.${id}`),run:()=>targets[id]()})),
+    {id:'running',label:label('runningRoll'),run:running},{id:'natural',label:label('recover.natural'),run:()=>recovery('natural')},
+    {id:'fatigue',label:label('fatigueGain'),run:()=>replaceSheet(applyFatigue(getSheet()))},{id:'rest',label:label('rest'),run:rest},
+    ...(getRules().noPowerPoints!==true && devicePools(getSheet()).length?[{id:'device',label:label('deviceAdjustments'),run:deviceAdjustments}]:[])];
+  return {attribute,skill,trait,untrained,recovery,escape,damage,incomingDamage,attack,cast,maintain,end,rest,running,main,more};
 }

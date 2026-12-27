@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ID = 'gravewright.savage-worlds'
 RUNTIME_DIRECTORIES = {'assets', 'locales'}
-RUNTIME_SUFFIXES = {'.js', '.css', '.json', '.md', '.txt', '.svg', '.png', '.webp'}
+RUNTIME_SUFFIXES = {'.js', '.css', '.json', '.md', '.txt', '.svg', '.png', '.webp', '.woff2'}
 EXCLUDED_ROOT_FILES = {'package.json', 'package-lock.json'}
 RUNTIME_ROOT_DATA = {'manifest.json', 'locales.json', 'LICENSE.md', 'NOTICE.md', 'README.md', 'README.pt-BR.md'}
 ITEM_TYPES = {'weapon', 'armor', 'equipment', 'consumable', 'skill', 'edge',
@@ -75,7 +75,7 @@ def validate_source(root=ROOT, *, require_runtime=True):
         raise ValueError('Package identity or version mismatch')
     if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', manifest['version']):
         raise ValueError('Use a three-component numeric version')
-    if manifest['sdk'] != {'requires': '>=1.0.0 <2.0.0', 'tested': '1.0.0'}:
+    if manifest['sdk'] != {'requires': '>=1.3.0 <2.0.0', 'tested': '1.3.0'}:
         raise ValueError('Unexpected SDK contract')
     system = manifest['system']
     if [row['id'] for row in system['actorTypes']] != ['character', 'npc']:
@@ -86,7 +86,7 @@ def validate_source(root=ROOT, *, require_runtime=True):
     if 'content' in manifest:
         raise ValueError('The system contains structures and automation, never compendiums')
     if 'django' in manifest:
-        raise ValueError('The system must run entirely in the browser on the released VTT 0.2.3')
+        raise ValueError('The system must run entirely in the browser on the released VTT 0.4.6')
     if system.get('combat') != {'formula':'0','manualInput':'number','showRoll':False,'requiresProvider':False}:
         raise ValueError('SWADE owns card initiative without a required server provider')
     catalogs = load_locales(root)
@@ -98,7 +98,7 @@ def validate_source(root=ROOT, *, require_runtime=True):
     files = runtime_files(root)
     required = {'manifest.json', 'model.js', 'LICENSE.md', 'NOTICE.md'}
     if require_runtime:
-        required |= {'main.js', 'sheet.js', 'item-editor.js', 'styles.css', 'locales.json'}
+        required |= {'main.js', 'sheet.js', 'item-editor.js', 'styles.css', 'sheet.css', 'tracker.css', 'locales.json'}
     if not required <= files.keys():
         raise ValueError(f'Missing package files: {sorted(required - files.keys())}')
     if require_runtime and read_json(root / 'locales.json') != catalogs:

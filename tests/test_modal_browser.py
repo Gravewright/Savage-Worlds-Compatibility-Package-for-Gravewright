@@ -82,7 +82,7 @@ def main():
               if(child.isConnected||!parent.isConnected||document.activeElement!==parentInput)throw Error('Escape did not close only the nested modal');
               escape();await tick();if(parent.isConnected)throw Error('Parent Escape did not close');
               const item=createItemSheet('equipment'),editor=itemEditor({doc:document,t:key=>key,type:'equipment',data:()=>item,name:()=> 'Custom item',canEdit:true,changed:(key,value)=>item[key]=value});
-              const imageModal=openModal(api,document,'Image edit',abort.signal,'Close');imageModal.append(editor);editor.querySelector('[data-gws-item-tab=details]').click();await tick();
+              const imageModal=openModal(api,document,'Image edit',abort.signal,'Close');imageModal.append(editor);await tick();
               const url=editor.querySelector('[data-gws-item-field=img]');url.focus();url.value='/media/without-blur.png';url.dispatchEvent(new Event('input'));
               imageModal.addEventListener('gravewright:sheet-flush',event=>event.detail.waitUntil(editor.validate()?Promise.resolve():Promise.reject(Error('invalid'))));
               escape();await tick();if(imageModal.isConnected||item.img!=='/media/without-blur.png')throw Error('Escape lost the unblurred URL');

@@ -6,7 +6,7 @@ from pathlib import Path
 import secrets
 import subprocess
 from playwright.sync_api import expect, sync_playwright
-from review_server import MODULE, default_archive, host_root
+from review_server import MODULE, default_archive, host_root, enter
 from swade import fingerprint, start_fixture
 from customization import open_customization, close_customization, LABELS
 
@@ -16,6 +16,7 @@ PUBLIC_NAME='Savage Worlds Compatibility Package for Gravewright'
 
 def smoke(seed, output):
     errors=[]
+    assert json.loads((MODULE/'manifest.json').read_text(encoding='utf-8'))['name']==PUBLIC_NAME
     with sync_playwright() as playwright:
         browser=playwright.chromium.launch()
         for role in ('gm','reader'):
@@ -25,8 +26,8 @@ def smoke(seed, output):
             page=context.new_page();page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(seed['base']+'/game/'+seed['campaign'])
             expect(page.locator('.game-menubar__presence')).to_have_attribute('data-presence','seated',timeout=15000)
+            enter(page)
             modal=open_customization(page)
-            expect(page.locator('[data-package-id="gravewright.savage-worlds"] strong')).to_have_text(PUBLIC_NAME)
             modal.get_by_role('tab',name=LABELS['permission.about'],exact=True).click()
             expect(modal.locator('.gws-package-about h3')).to_have_text(PUBLIC_NAME)
             notice=modal.locator('.gws-permission-notice')

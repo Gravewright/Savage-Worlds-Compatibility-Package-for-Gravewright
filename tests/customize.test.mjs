@@ -106,8 +106,8 @@ test('import retries lost native definition and instance responses under the sam
 
 test('a committed image checkpoint survives a lost storage response without uploading the image again',async()=>{
   const theme=catalog().themes[2],f=importerFixture(),set=f.storage.user.set;let lost=false;
-  f.storage.user.set=async(key,value,options)=>{const result=await set(key,value,options);if(!lost&&Object.keys(value.assets??{}).length===1){lost=true;throw failure('unavailable');}return result;};
-  await assert.rejects(f.create().importTheme(theme),{code:'unavailable'});assert.equal(f.uploaded.length,1);
+  f.storage.user.set=async(key,value,options)=>{const result=await set(key,value,options);if(!lost&&Object.keys(value.assets??{}).length===5){lost=true;throw failure('unavailable');}return result;};
+  await assert.rejects(f.create().importTheme(theme),{code:'unavailable'});assert.equal(f.uploaded.length,5);
   await f.create().importTheme(theme);assert.equal(f.uploaded.length,55);assert.equal(f.counts.define,1);assert.equal(f.counts.instantiate,1);
 });
 
@@ -121,6 +121,6 @@ test('players never upload, define or instantiate; cancellation retains a resuma
   await assert.rejects(player.create().importTheme(theme),{code:'permission_denied'});assert.equal(player.uploaded.length,0);assert.equal(player.storage.user.rows.size,0);
   const f=importerFixture(),abort=new AbortController();
   await assert.rejects(f.create().importTheme(theme,{signal:abort.signal,onProgress:()=>abort.abort()}),{code:'cancelled'});
-  assert.equal(f.uploaded.length,1);assert.equal(f.counts.define,0);assert.equal(f.counts.instantiate,0);
+  assert.equal(f.uploaded.length,5);assert.equal(f.counts.define,0);assert.equal(f.counts.instantiate,0);
   await f.create().importTheme(theme);assert.equal(f.uploaded.length,55);assert.equal(f.counts.instantiate,1);
 });

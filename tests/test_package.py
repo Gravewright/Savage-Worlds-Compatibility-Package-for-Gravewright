@@ -28,6 +28,8 @@ class PackageTests(unittest.TestCase):
         for name in ('main.js', 'sheet.js', 'item-editor.js'):
             (self.root / name).write_text('export default {};\n', encoding='utf-8')
         (self.root / 'styles.css').write_text('.swade {}\n', encoding='utf-8')
+        (self.root / 'sheet.css').write_text('.swade {}\n', encoding='utf-8')
+        (self.root / 'tracker.css').write_text('.swade {}\n', encoding='utf-8')
 
     def test_release_is_deterministic_self_contained_and_content_free(self):
         (self.root / '.env').write_text('FAKE_TEST_VALUE=not-a-secret\n', encoding='utf-8')

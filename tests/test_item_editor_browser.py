@@ -35,7 +35,6 @@ def main():
               const originalDevice=JSON.stringify(device), originalNames=JSON.stringify(named);
               const ordered=itemEditor({doc:document,t,getLocale:()=>language,type:'arcane-device',data:()=>device,name:()=> 'Device',canEdit:true,skills:named,pools:named,powers:named,changed:()=>{throw Error('Ordering wrote a document');}});
               document.body.append(ordered);
-              ordered.querySelector('[data-gws-item-tab=details]').click();await Promise.resolve();
               for(const locale of ['en','pt-BR','es']){
                 language=locale;ordered.refreshLanguage();
                 const collator=new Intl.Collator(locale,{usage:'sort',sensitivity:'base',numeric:true});
@@ -51,13 +50,13 @@ def main():
               ordered.remove();language='en';
               for(const {id} of ITEM_TYPES){
                 const data=createItemSheet(id),ed=itemEditor({doc:document,t,type:id,data:()=>data,name:()=>'',canEdit:true,changed:(k,v)=>data[k]=v});
-                document.body.append(ed);ed.querySelector('[data-gws-item-tab=details]').click();await Promise.resolve();
-                if(ed.querySelector('[data-gws-item-tab=details]').getAttribute('aria-selected')!=='true')throw Error('Cannot browse blank template '+id);
+                document.body.append(ed);
+                if(ed.querySelector('.gws-item-fields').hidden||!ed.querySelector('.gws-item-reading').hidden)throw Error('Blank template is not ready to fill in: '+id);
                 ed.remove();
                 const readonly=itemEditor({doc:document,t,type:id,data:()=>data,name:()=> 'Read only '+id,canEdit:false,changed:()=>{throw Error('Read only item changed');}});
                 document.body.append(readonly);
                 if(readonly.querySelector('.gws-item-reading').hidden)throw Error('Read only item did not open in reading mode: '+id);
-                readonly.querySelector('[data-gws-item-tab=details]').click();await Promise.resolve();
+                if(!readonly.querySelector('[data-gws-item-edit]').hidden)throw Error('Read only item offers editing: '+id);
                 for(const input of readonly.querySelectorAll('input,select,textarea')){
                   if(input.matches('select,[type=checkbox]')?!input.disabled:!input.readOnly)throw Error('Editable read only control: '+id);
                   if(input.matches('textarea')&&input.disabled)throw Error('Read only authored text prevents copying: '+id);
@@ -73,8 +72,8 @@ def main():
               if(ed.validate()||nameInput.getAttribute('aria-invalid')!=='true')throw Error('Oversized name has no inline validation');
               nameInput.value='A'.repeat(120);nameInput.dispatchEvent(new Event('input'));if(!ed.validate())throw Error('120 character name refused');
               const description=ed.querySelector('[data-gws-item-field=description]');description.value='<script>evil()</script>\nUser text';description.dispatchEvent(new Event('input'));
-              ed.querySelector('.gws-item-modebar button').click();
-              if(ed.querySelector('.gws-item-prose').textContent!==data.description||ed.querySelector('.gws-item-prose script'))throw Error('Read view unsafe');
+              ed.querySelector('[data-gws-item-edit]').click();
+              if([...ed.querySelectorAll('[data-gws-item-text=description] p')].map(p=>p.textContent).join('\n')!==data.description||ed.querySelector('.gws-item-reading script'))throw Error('Read view unsafe');ed.querySelector('[data-gws-item-edit]').click();
               const number=ed.querySelector('[data-gws-item-field=powerPoints]');number.value='-1';number.dispatchEvent(new Event('input'));
               if(ed.validate()||number.getAttribute('aria-invalid')!=='true')throw Error('Inline number validation missing');
               number.value='3';number.dispatchEvent(new Event('input'));if(!ed.validate())throw Error('Validation does not recover');
@@ -99,9 +98,7 @@ def main():
               const mounted=await mountItemSheet({root,context:{itemId:'item',canEdit:true},api,signal:abort.signal},{t,listeners:new Set(),
                 subscribeLanguage(callback){languageListeners.add(callback);return()=>languageListeners.delete(callback);}});
               const d=root.querySelector('[data-gws-item-field=description]');d.value='Unsaved draft';d.dispatchEvent(new Event('input'));d.focus();d.setSelectionRange(1,7);changeLanguage('pt-BR');
-              if(root.querySelector('[data-gws-item-tab=description]').textContent!==t('item.description')||root.querySelector('[data-gws-item-field=description]')!==d||d.value!=='Unsaved draft'||document.activeElement!==d||d.selectionStart!==1||d.selectionEnd!==7||root.querySelector('[data-gws-item-field="core.name"]').value!=='Spirit'||updates)throw Error('Item language change lost authored values, focus or wrote a document');
-              root.querySelector('[data-gws-item-tab=details]').click();await new Promise(r=>setTimeout(r,0));
-              // Tab changes flush the pending edit through its original request.
+              if(root.querySelector('[data-gws-item-field=description]').getAttribute('aria-label')!==t('item.field.description')||root.querySelector('[data-gws-item-field=description]')!==d||d.value!=='Unsaved draft'||document.activeElement!==d||d.selectionStart!==1||d.selectionEnd!==7||root.querySelector('[data-gws-item-field="core.name"]').value!=='Spirit'||updates)throw Error('Item language change lost authored values, focus or wrote a document');
               await mounted.flush().catch(()=>{});changeLanguage('es');
               const attribute=root.querySelector('[data-gws-item-field=rank]');
               if(attribute.getAttribute('aria-label')!==t('item.field.rank')||d.value!=='Unsaved draft')throw Error('Item labels failed Spanish translation');changeLanguage('en');

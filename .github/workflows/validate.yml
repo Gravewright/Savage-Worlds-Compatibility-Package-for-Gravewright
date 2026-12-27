@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
           repository: Gravewright/gravewright
-          ref: db15638f65e8f9e02e28b6b7616274006a92c436
+          ref: d2173212f64d791de31df0c318019e0671b4c98b
           path: host-vtt
           persist-credentials: false
       - name: Prepare installation-local temporary files
@@ -56,7 +56,7 @@ jobs:
           python scripts/build.py
           python scripts/validate_package.py
           git diff --exit-code -- locales.json
-      - name: Test package isolation and original VTT 0.2.3 contracts
+      - name: Test package isolation and released VTT contracts
         run: |
           python -m unittest discover -s tests -p test_package.py -v
           ../host-vtt/.venv/bin/python tests/run_host_tests.py

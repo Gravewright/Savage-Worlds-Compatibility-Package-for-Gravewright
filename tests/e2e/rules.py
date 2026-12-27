@@ -14,8 +14,8 @@ import subprocess
 
 from playwright.sync_api import expect, sync_playwright
 
-from review_server import MODULE, default_archive, host_root
-from swade import close_actor, close_item, open_actor, open_item, read_actor, start_fixture
+from review_server import MODULE, default_archive, host_root, enter
+from swade import edit, edit_item, close_actor, close_item, open_actor, open_item, read_actor, start_fixture
 
 
 LABELS = json.loads((MODULE / 'locales' / 'pt-BR.json').read_text(encoding='utf-8'))
@@ -48,7 +48,10 @@ def save_data(page, actor, data):
 
 
 def stat(window, key, value):
-    expect(window.locator(f'[data-gws-path="stats.{key}"]')).to_have_value(str(value))
+    if window.locator('[data-gws-edit-mode][aria-pressed=true]').count():
+        edit(window, False)
+    # Toughness shows its Armor beside it: 14 (5).
+    expect(window.locator(f'[data-gws-vital="{key}"] :is(b, .gws-roll)')).to_have_text(re.compile(rf'^{value}( \(\d+\))?$'))
 
 
 def row(item_id, item_type, name, data, equipped=False):
@@ -84,15 +87,16 @@ def test_rules(seed, output):
             page.goto(seed['base'] + '/game/' + seed['campaign'])
             page.wait_for_function('!!window.gravewrightActors && !!window.gravewrightItems')
             expect(page.locator('.game-menubar__presence')).to_have_attribute('data-presence', 'seated', timeout=15000)
+            enter(page)
             pages[role] = page
         page, actor = pages['gm'], seed['actor']
         window = open_actor(page, actor)
         stat(window, 'pace', 6)
         stat(window, 'parry', 2)
         stat(window, 'toughness', 4)
-        expect(window.locator('[data-resource="wounds"] .gws-pip')).to_have_count(3)
-        expect(window.locator('[data-resource="fatigue"] .gws-pip')).to_have_count(2)
-        window.locator('[data-gws-tab="notes"]').click()
+        expect(window.locator('[data-gws-vital="wounds"] .gws-pip')).to_have_count(3)
+        expect(window.locator('[data-gws-vital="fatigue"] .gws-pip')).to_have_count(2)
+        edit(window).locator('[data-gws-tab="notes"]').click()
         window.locator('[data-gws-path="notes"]').fill('Disposable rules fixture')
         close_actor(window)
         base = read_actor(page, actor)['data']
@@ -104,11 +108,11 @@ def test_rules(seed, output):
         npc = page.evaluate("async()=>await gravewright.actors.create({name:'Fixture Extra',type:'npc',data:{}})")
         expect(page.locator('#actors-panel').get_by_text('Fixture Extra', exact=True)).to_have_count(1)
         npc_window = open_actor(page, npc['id'])
-        button(npc_window.locator('.gws-footer'), 'rules.characterSettings').click()
+        edit(npc_window).locator('[data-gws-settings]').click()
         settings = page.locator('.gws-modal').last
         expect(settings.locator('[data-gws-path="profile.kind"]')).to_have_value('extra')
         expect(settings.locator('[data-gws-path="profile.role"]')).to_have_value('enemy')
-        settings.locator('[data-gws-path="profile.wildDie"]').fill('8')
+        settings.locator('[data-gws-path="profile.wildDie"]').select_option('8')
         settings.locator('[data-gws-path="profile.kind"]').select_option('wild-card')
         page.screenshot(path=str(output / 'swade-settings-modal.png'))
         dismiss(page)
@@ -120,11 +124,13 @@ def test_rules(seed, output):
 
         window = open_actor(page, actor)
         vigor = window.locator('.gws-attribute[data-attribute="vigor"]')
-        vigor.locator('.gws-attribute-controls button').nth(1).click()
+        edit(window)
+        vigor.locator('[data-gws-key="edit-vigor"]').click()
         editor = page.locator('.gws-modal').last
         editor.locator('[data-gws-path="attributes.vigor.die"]').select_option('12')
         editor.locator('[data-gws-path="attributes.vigor.modifier"]').fill('2')
         dismiss(page)
+        edit(window, False)
         stat(window, 'toughness', 9)
         close_actor(window)
         base = read_actor(page, actor)['data']
@@ -146,7 +152,7 @@ def test_rules(seed, output):
         stat(window, 'parry', 8)
         stat(window, 'toughness', 14)
         stat(window, 'pace', 6)
-        expect(window.locator('.gws-stat-armor')).to_contain_text('5')
+        expect(window.locator('[data-gws-vital="toughness"] b')).to_have_text('14 (5)')
         page.screenshot(path=str(output / 'swade-rules-desktop.png'))
         close_actor(window)
         passed.append('layered-armor-shield-vehicle-load')
@@ -202,7 +208,7 @@ def test_rules(seed, output):
             item = page.evaluate('async type=>await gravewright.items.create({name:"Fixture "+type,type,data:{}})', item_type)
             item_ids[item_type] = item['id']
             item_window = open_item(page, item['id'])
-            item_window.locator('[data-gws-item-tab="details"]').click()
+            edit_item(item_window)
             expect(item_window.locator('.gws-item-rules')).to_be_visible()
             if item_type == 'vehicle':
                 expect(item_window.locator('[data-gws-item-field="woundsMax"]')).to_have_value('3')
@@ -228,11 +234,10 @@ def test_rules(seed, output):
         # Stage boundaries update after a flushed edit; ledger is user-authored.
         window = open_actor(page, actor)
         for advances, rank in ((3, 'novice'), (4, 'seasoned'), (8, 'veteran'), (12, 'heroic'), (16, 'legendary')):
-            window.locator('[data-gws-path="identity.advances"]').fill(str(advances))
-            window.locator('[data-gws-tab="notes"]').click()
-            expect(window.locator('[data-gws-path="identity.rank"]')).to_have_value(LABELS['rules.rank.' + rank])
-            window.locator('[data-gws-tab="overview"]').click()
-        button(window.locator('.gws-footer'), 'rules.characterSettings').click()
+            edit(window).locator('[data-gws-path="identity.advances"]').fill(str(advances))
+            edit(window, False)
+            expect(window.locator('.gws-identity-line')).to_contain_text(LABELS['rules.rank.' + rank])
+        edit(window).locator('[data-gws-settings]').click()
         settings = page.locator('.gws-modal').last
         button(settings, 'rules.addProgress').click()
         ledger = settings.locator('.gws-progress-list .gws-pool-row').last
@@ -241,7 +246,7 @@ def test_rules(seed, output):
         ledger.get_by_role('textbox', name=LABELS['rules.progressTarget'], exact=True).fill('vigor')
         if button(settings, 'rules.reviewLedger').count():
             button(settings, 'rules.reviewLedger').click()
-            expect(settings.get_by_text(LABELS['common.saved'], exact=True)).to_be_visible()
+            expect(settings.get_by_text(LABELS['rules.ledgerValid'], exact=True)).to_be_visible()
             button(settings, 'rules.addProgress').click()
             duplicate = settings.locator('.gws-progress-list .gws-pool-row').last
             duplicate.get_by_role('combobox', name=LABELS['rules.progressKind'], exact=True).select_option('attribute')
@@ -260,9 +265,9 @@ def test_rules(seed, output):
             'powerPoints': 3, 'poolId': '', 'skillId': 'magic', 'durationRounds': 5, 'maintainable': True})]
         save_data(page, actor, base)
         window = open_actor(page, actor)
-        window.locator('[data-gws-tab="powers"]').click()
+        edit(window).locator('[data-gws-tab="powers"]').click()
         for name in ('Pool A', 'Pool B'):
-            button(window, 'rules.addPool').click()
+            window.locator('[data-gws-key="add-pool"]').click()
             pool = window.locator('[data-pool-id]').last
             pool.get_by_role('textbox', name=LABELS['common.name'], exact=True).fill(name)
             pool.get_by_role('spinbutton', name=LABELS['common.current'], exact=True).fill('10')
@@ -291,7 +296,7 @@ def test_rules(seed, output):
         page.route(SCOPED_API, controlled_native)
         window = open_actor(page, actor)
         window.locator('[data-gws-tab="powers"]').click()
-        button(window.locator('[data-entry-id="power"]'), 'rules.roll').click()
+        window.locator('[data-entry-id="power"] .gws-line-name').click()
         cast = page.locator('.gws-modal').last
         button(cast, 'rules.roll').click()
         expect(button(cast, 'rules.apply')).to_be_visible()
@@ -303,11 +308,11 @@ def test_rules(seed, output):
         assert [pool['current'] for pool in data['arcanePools']] == [7, 10]
         assert len(data['activePowers']) == 1 and data['activePowers'][0]['active']
         button(window, 'rules.maintain').click()
-        expect(window.locator('.gws-picker-row').filter(has_text='User power')).to_contain_text('10')
+        expect(window.locator('.gws-active-power').filter(has_text='User power')).to_contain_text('10')
         data = read_actor(page, actor)['data']
         assert data['arcanePools'][0]['current'] == 6 and data['activePowers'][0]['maintained']
         probe.update(critical=True, fail_save=True)
-        button(window.locator('[data-entry-id="power"]'), 'rules.roll').click()
+        window.locator('[data-entry-id="power"] .gws-line-name').click()
         cast = page.locator('.gws-modal').last
         button(cast, 'rules.roll').click()
         expect(button(cast, 'rules.apply')).to_be_visible()
@@ -328,19 +333,15 @@ def test_rules(seed, output):
 
         owner = pages['editor']
         owner_window = open_actor(owner, actor)
-        owner_window.locator('[data-gws-path="core.name"]').fill('Owner edited fixture')
+        edit(owner_window).locator('[data-gws-path="core.name"]').fill('Owner edited fixture')
         close_actor(owner_window)
         assert read_actor(page, actor)['name'] == 'Owner edited fixture'
         reader = pages['reader']
         reader_window = open_actor(reader, actor)
-        assert reader_window.locator('[data-gws-path="core.name"]').evaluate('node=>node.readOnly')
-        for control in reader_window.locator('.gws-actionbar button').all():
+        expect(reader_window.locator('.gws-banner h2')).to_have_text('Owner edited fixture')
+        assert reader_window.locator('[data-gws-path], [data-gws-edit-mode], .gws-banner-actions').count() == 0
+        for control in reader_window.locator('.gws-die, .gws-skill').all():
             expect(control).to_be_disabled()
-        button(reader_window.locator('.gws-footer'), 'rules.characterSettings').click()
-        settings = reader.locator('.gws-modal').last
-        expect(settings.locator('[data-gws-path="profile.kind"]')).to_be_disabled()
-        expect(button(settings, 'rules.addProgress')).to_be_disabled()
-        dismiss(reader)
         close_actor(reader_window)
         denied = reader.evaluate('''async id=>{const view=await gravewright.actors.sheet(id);
           try{await gravewright.actors.saveSheet({actorId:id,name:view.name,
@@ -353,7 +354,7 @@ def test_rules(seed, output):
         window = open_actor(page, actor)
         page.screenshot(path=str(output / 'swade-rules-mobile.png'))
         assert window.locator('.gws-sheet').evaluate('node=>node.scrollWidth<=node.clientWidth+2'), 'Sheet overflows on mobile'
-        button(window.locator('.gws-footer'), 'rules.characterSettings').click()
+        edit(window).locator('[data-gws-settings]').click()
         page.screenshot(path=str(output / 'swade-settings-mobile.png'))
         assert page.locator('.gws-modal').last.evaluate('node=>node.scrollWidth<=node.clientWidth+2'), 'Settings overflow on mobile'
         dismiss(page)

@@ -81,7 +81,16 @@ def configure_environment(root: Path, fixture: Path, port: int) -> None:
     sys.path.insert(0, str(root))
 
 
-def create_fixture(root: Path, fixture: Path, archive: Path, translator: Path | None, with_card_deck: bool = False) -> dict:
+def enter(page):
+    """Wait for the table and close its entry window."""
+    page.wait_for_selector('[data-onboarding-ready=true]', state='attached', timeout=30000)
+    entry = page.locator('.entry-preferences-modal')
+    if entry.count():
+        entry.locator('[data-close]').first.click()
+
+
+def create_fixture(root: Path, fixture: Path, archive: Path, translator: Path | None, with_card_deck: bool = False,
+                   configured: bool = True) -> dict:
     # Validate against the actual host contract before installation so a package
     # error reports its path rather than only the host's public invalid_data code.
     from zipfile import ZipFile
@@ -90,7 +99,7 @@ def create_fixture(root: Path, fixture: Path, archive: Path, translator: Path | 
     with ZipFile(archive) as package_archive:
         manifest = json.loads(package_archive.read('manifest.json'))
         if 'django' in manifest or any(name.endswith(('.py', '.pyc', '.pyd')) for name in package_archive.namelist()):
-            raise ValueError('The current SWADE system must install as browser-only on Gravewright 0.2.3')
+            raise ValueError('The current SWADE system must install as browser-only package')
     issues = list(validator_for(schema)(schema).iter_errors(manifest))
     if issues:
         details = '; '.join(f"{'/'.join(map(str, issue.path))}: {issue.message}" for issue in issues)
@@ -106,7 +115,7 @@ def create_fixture(root: Path, fixture: Path, archive: Path, translator: Path | 
     from gravewright.campaigns.models import Campaign, Membership, Onboarding
     from gravewright.maps.models import Broadcast, Scene
     from gravewright.maps.services import DEFAULTS
-    from gravewright.modules.models import ModuleSet
+    from gravewright.modules.models import ModuleSet, ModuleValue
     from gravewright.modules.packages import host
     from gravewright.tokens.models import Token
 
@@ -123,21 +132,18 @@ def create_fixture(root: Path, fixture: Path, archive: Path, translator: Path | 
         "editor": User.objects.create_user("swade-editor@example.test", secrets.token_urlsafe(20), name="Editor de teste"),
         "reader": User.objects.create_user("swade-reader@example.test", secrets.token_urlsafe(20), name="Leitor de teste"),
     }
-    if locale_package:
-        # Language packs belong to the installation, never to a campaign's
-        # module set. Exercise the real authenticated activation endpoint.
-        owner_client = Client()
-        owner_client.force_login(users["gm"])
-        activation = owner_client.post('/api/module-packages/activation',
-            {"id": locale_package["id"], "version": locale_package["version"], "enabled": True},
-            content_type='application/json')
-        if activation.status_code != 200 or activation.json().get('enabled') is not True:
-            raise RuntimeError(f'Could not activate the fixture Translator: {activation.status_code} {activation.content!r}')
     campaign = Campaign.objects.create(owner=users["gm"], name="SWADE · revisão isolada", system=package["id"])
     for role, user in users.items():
         membership = Membership.objects.create(campaign=campaign, user=user, role="gm" if role == "gm" else "player")
         Onboarding.objects.create(membership=membership, dismissed=True, player_shown_at=timezone.now())
+    # A language package is chosen per table, like any other module.
+    if locale_package:
+        installed[locale_package["id"]] = locale_package["version"]
     ModuleSet.objects.create(campaign=campaign, modules=installed)
+    # A table that has been configured never opens the first configuration.
+    if configured:
+        ModuleValue.objects.create(campaign=campaign, module_id=package['id'], user_key='', key='settings.table', revision=secrets.token_hex(16),
+            value={'schemaVersion': 1, 'currency': {'enabled': True, 'label': ''}, 'rules': {}, 'deck': {'instanceId': '', 'themeId': '', 'name': ''}})
     grants = {str(users["editor"].pk): "owner", str(users["reader"].pk): "read"}
     actor = Actor.objects.create(campaign=campaign, name="Personagem de teste", type="character", data={}, permissions=grants)
     scene = Scene.objects.create(campaign=campaign, name="Cena de teste", width=1024, height=768, settings=deepcopy(DEFAULTS))
@@ -170,7 +176,7 @@ def create_fixture(root: Path, fixture: Path, archive: Path, translator: Path | 
         "kind": "swade-isolated-review", "fixture": str(fixture), "host": str(root), "module": str(MODULE),
         "package": {"id": package["id"], "version": package["version"]},
         "translator": ({"id": locale_package["id"], "version": locale_package["version"],
-                        "archive": str(translator.resolve()), "globalEnabled": True} if locale_package else None),
+                        "archive": str(translator.resolve())} if locale_package else None),
         "campaign": str(campaign.pk), "actor": str(actor.pk), "scene": str(scene.pk),
         "linkedToken": str(linked.pk), "snapshotToken": str(snapshot.pk),
         "cardDeck": card_deck,
@@ -184,6 +190,7 @@ def main() -> None:
     parser.add_argument("--archive", type=Path, default=default_archive())
     parser.add_argument("--translator-zip", type=Path)
     parser.add_argument("--with-card-deck", action="store_true", help="Seed 54 native cards with test front images in the disposable fixture.")
+    parser.add_argument("--new-table", action="store_true", help="Leave the table without its first configuration.")
     parser.add_argument("--legacy-companion", action="store_true", help="Exercise migration from the old server-only activation without deleting its installed archive.")
     parser.add_argument("--fixture", type=Path)
     parser.add_argument("--seed", type=Path)
@@ -202,7 +209,7 @@ def main() -> None:
     sys.path.insert(0, str(MODULE / 'tests'))
     from package_fixture import prepare_installed_system
     prepare_installed_system(root, archive, legacy_companion=args.legacy_companion)
-    seed = create_fixture(root, fixture, archive, args.translator_zip, with_card_deck=args.with_card_deck)
+    seed = create_fixture(root, fixture, archive, args.translator_zip, with_card_deck=args.with_card_deck, configured=not args.new_table)
     seed["base"] = f"http://127.0.0.1:{port}"
     seed_file = (args.seed or fixture / "seed.json").resolve()
     seed_file.parent.mkdir(parents=True, exist_ok=True)

@@ -14,8 +14,8 @@ import subprocess
 
 from playwright.sync_api import expect, sync_playwright
 
-from review_server import MODULE, default_archive, host_root
-from swade import close_actor, close_item, fingerprint, open_actor, open_item, read_actor, start_fixture
+from review_server import MODULE, default_archive, host_root, enter
+from swade import close_actor, close_item, edit, edit_item, fingerprint, open_actor, open_item, read_actor, start_fixture
 
 
 LABELS = json.loads((MODULE / "locales" / "pt-BR.json").read_text(encoding="utf-8"))
@@ -66,14 +66,15 @@ def test_ux(seed, output):
             page.goto(seed["base"] + "/game/" + seed["campaign"])
             page.wait_for_function("!!window.gravewrightActors && !!window.gravewrightItems")
             expect(page.locator(".game-menubar__presence")).to_have_attribute("data-presence", "seated", timeout=15000)
+            enter(page)
             pages[role] = page
 
         # A player who owns the actor can author a local template with an empty
         # library. The module must preserve the host's GM-only library creation.
         owner = pages["editor"]
-        owner_window = open_actor(owner, seed["actor"])
+        owner_window = edit(open_actor(owner, seed["actor"]))
         native_before = owner.evaluate("async()=>await gravewright.items.list()")
-        owner_window.locator(".gws-skills > button").click()
+        owner_window.locator(".gws-skills h3 button").click()
         picker = modal(owner, LABELS["sheet.itemLibrary"])
         expect(picker.get_by_role("button", name=LABELS["sheet.createOwned"], exact=True)).to_be_visible()
         picker.get_by_role("button", name=LABELS["sheet.createOwned"], exact=True).click()
@@ -81,7 +82,6 @@ def test_ux(seed, output):
         expect(creation.locator('[data-gws-item-field="core.name"]')).to_be_focused()
         creation.locator('[data-gws-item-field="core.name"]').fill("Perícia pessoal do jogador")
         creation.locator('[data-gws-item-field="description"]').fill("Anotação pessoal local.")
-        creation.locator('[data-gws-item-tab="details"]').click()
         creation.locator('[data-gws-item-field="die"]').select_option("6")
         creation.get_by_role("button", name=LABELS["sheet.createOwned"], exact=True).click()
         expect(creation).to_have_count(0)
@@ -94,7 +94,7 @@ def test_ux(seed, output):
         assert pages["gm"].evaluate("async()=>await gravewright.items.list()") == []
 
         gm = pages["gm"]
-        window = open_actor(gm, seed["actor"])
+        window = edit(open_actor(gm, seed["actor"]))
         sheet = window.locator(".gws-sheet")
 
         # Error/retry belongs inside the modal. A failed authorized read must not
@@ -109,7 +109,7 @@ def test_ux(seed, output):
             else:
                 route.continue_()
         gm.route(SCOPED_API, fail_first_read)
-        sheet.locator(".gws-skills > button").click()
+        sheet.locator(".gws-skills h3 button").click()
         picker = modal(gm, LABELS["sheet.itemLibrary"])
         expect(picker.get_by_text(LABELS["sheet.libraryLoading"], exact=True)).to_be_visible()
         assert len(held_reads) == 1
@@ -122,17 +122,13 @@ def test_ux(seed, output):
         expect(picker).to_have_count(0)
         assert_sheet_focus(gm)
 
-        # The template type can change without losing shared authored fields.
-        sheet.locator('[data-gws-tab="equipment"]').click()
-        sheet.locator(".gws-body > .gws-section > button").click()
+        sheet.locator('[data-gws-tab="gear"]').click()
+        sheet.locator('[data-gws-key="add-armor"]').click()
         picker = modal(gm, LABELS["sheet.itemLibrary"])
         picker.get_by_role("button", name=LABELS["sheet.createItem"], exact=True).click()
         creation = create_form(gm)
         creation.locator('[data-gws-item-field="core.name"]').fill("Equipamento pessoal de teste")
-        creation.locator('[data-gws-item-field="description"]').fill("Descrição a preservar ao trocar o tipo.")
-        creation.locator(".gws-modal-body > .gws-field > select").select_option("armor")
-        expect(creation.locator('[data-gws-item-field="core.name"]')).to_have_value("Equipamento pessoal de teste")
-        expect(creation.locator('[data-gws-item-field="description"]')).to_have_value("Descrição a preservar ao trocar o tipo.")
+        creation.locator('[data-gws-item-field="description"]').fill("Descrição pessoal da armadura.")
 
         # Fail saving the owned copy after the native library item has already
         # been created. Retrying must reuse both documents instead of duplicating.
@@ -160,17 +156,16 @@ def test_ux(seed, output):
         assert len(read_actor(gm, seed["actor"])["data"]["inventory"]) == 1
 
         native = gm.evaluate("async()=>await gravewright.items.create({name:'Árvore pessoal de teste',type:'weapon',data:{description:'Texto pessoal'}})")
-        sheet.locator(".gws-body > .gws-section > button").click()
+        sheet.locator('[data-gws-key="add-weapon"]').click()
         picker = modal(gm, LABELS["sheet.itemLibrary"])
         search = picker.locator('input[type="search"]')
         expect(search).to_be_focused()
         search.fill("arvore")
         row = picker.locator(".gws-picker-row").filter(has_text="Árvore pessoal de teste")
         expect(row).to_have_count(1)
-        type_filter = picker.locator(".gws-toolbar select")
-        type_filter.select_option("armor")
+        search.fill("nada parecido")
         expect(picker.get_by_text(LABELS["sheet.noSearchResults"], exact=True)).to_be_visible()
-        type_filter.select_option("weapon")
+        search.fill("arvore")
         expect(row).to_have_count(1)
         row.get_by_role("button", name=LABELS["sheet.addToSheet"], exact=True).click()
         expect(picker).to_be_visible()
@@ -184,18 +179,15 @@ def test_ux(seed, output):
         copies = [entry for entry in read_actor(gm, seed["actor"])["data"]["inventory"] if entry["sourceId"] == native["id"]]
         assert len(copies) == 2 and copies[0]["id"] != copies[1]["id"]
 
-        sheet.locator('[data-gws-tab="overview"]').click()
-        sheet.locator(".gws-equipped .gws-section-actions button").first.click()
-        equip = modal(gm, LABELS["sheet.equip"])
-        expect(equip).to_be_visible()
-        expect(sheet.locator('[data-gws-panel="overview"]')).to_be_visible()
-        equip.get_by_role("button", name=LABELS["sheet.equip"], exact=True).first.click()
-        finish_modals(gm)
+        sheet.locator(f'[data-entry-id="{copies[0]["id"]}"] .gws-dot').click()
+        expect(sheet.locator(f'[data-entry-id="{copies[0]["id"]}"] .gws-dot')).to_have_attribute("aria-pressed", "true")
+        gm.wait_for_timeout(900)
         assert any(entry["equipped"] for entry in read_actor(gm, seed["actor"])["data"]["inventory"])
         assert_sheet_focus(gm)
 
         # Closing a copied item returns keyboard focus to its replacement row.
-        sheet.locator(".gws-skills [data-entry-id] .gws-link").click()
+        sheet.locator('[data-gws-tab="main"]').click()
+        sheet.locator(".gws-skills [data-entry-id] .gws-skill-name").click()
         embedded = gm.locator(".gws-modal").last
         embedded.locator('[data-gws-item-field="description"]').fill("Nova anotação somente na cópia.")
         embedded.locator(".gws-modal-close").click()
@@ -209,10 +201,8 @@ def test_ux(seed, output):
         # without opening a browser dialog or persisting an invalid image URL.
         native_armor = next(item for item in gm.evaluate("async()=>await gravewright.items.list()") if item["type"] == "armor")
         item_window = open_item(gm, native_armor["id"])
-        item_window.get_by_role("button", name=LABELS["item.preview"], exact=True).click()
-        expect(item_window.locator(".gws-item-prose").first).to_have_text("Descrição a preservar ao trocar o tipo.")
-        item_window.get_by_role("button", name=LABELS["item.editText"], exact=True).click()
-        item_window.locator('[data-gws-item-tab="details"]').click()
+        expect(item_window.locator('[data-gws-item-text="description"]')).to_contain_text("Descrição pessoal da armadura.")
+        edit_item(item_window)
         image = item_window.locator('[data-gws-item-field="img"]')
         image.fill("ftp://example.invalid/test.png")
         image.blur()
@@ -222,14 +212,13 @@ def test_ux(seed, output):
         image.blur()
         expect(image).to_have_attribute("aria-invalid", "false")
         item_window.locator('[data-gws-item-field="quantity"]').fill("2")
-        item_window.locator('[data-gws-item-tab="description"]').click()
         item_window.screenshot(path=str(output / "ux-native-template.png"))
         close_item(item_window)
         assert gm.evaluate("async id=>(await gravewright.items.get(id)).data.quantity", native_armor["id"]) == 2
 
         gm.set_viewport_size({"width": 390, "height": 1000})
         window.evaluate("element=>Object.assign(element.style,{left:'8px',right:'auto',width:'374px',maxWidth:'calc(100vw - 16px)',minWidth:'0'})")
-        sheet.locator(".gws-skills > button").click()
+        sheet.locator(".gws-skills h3 button").click()
         picker = modal(gm, LABELS["sheet.itemLibrary"])
         expect(picker).to_be_visible()
         expect(picker.get_by_text(LABELS["sheet.noNativeItems"], exact=True)).to_be_visible()
@@ -258,7 +247,7 @@ def main():
     original_env = fingerprint(root / ".env")
     server = log = None
     try:
-        server, log, seed = start_fixture(root, output, args.archive.resolve(), 30019)
+        server, log, seed = start_fixture(root, output, args.archive.resolve(), 30027)
         result = test_ux(seed, output)
         result["archiveSha256"] = fingerprint(args.archive.resolve())
         (output / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

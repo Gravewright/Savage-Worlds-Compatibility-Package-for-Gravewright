@@ -1,951 +1,452 @@
-import { cloneData } from './model.js';
-import { selectCard, mustRedraw, groupCombatants, cardFromScore, cardDisplay } from './initiative.js';
-import { validateDeckChoice, nativeCardFacts } from './deck-config.js';
+import { cardFromScore, cardDisplay } from './initiative.js';
 import { el, openModal, bindTranslation, refreshTranslations } from './ui.js';
-import { advanceClocks, combatClockPhases } from './clocks.js';
 import { openLegacyMigration } from './legacy-ui.js';
+import { createTrackerController, identity, bennyCount, npcBennyTarget } from './tracker-controller.js';
+export { createTrackerController };
 
-const uuid = () => globalThis.crypto?.randomUUID?.() ?? `tracker-${Date.now()}-${Math.random()}`;
-const identity = entry => entry.token_id ? { tokenId: entry.token_id } : { actorId: entry.actor_id };
-const sheetContext = entry => entry.token_id ? { tokenId: entry.token_id } : {};
-const error = code => Object.assign(new Error(code), { code });
-const safePart = value => encodeURIComponent(String(value)).slice(0, 130);
-const bennyCount = value => Math.max(0, Math.trunc(Number(value) || 0));
-const npcBennyTarget = view => view.actorType === 'npc' || view.data?.profile?.kind === 'extra'
-  || ['ally', 'enemy'].includes(view.data?.profile?.role);
+// Table storage has no change event. Only a pause made on another screen waits for this check.
+const ACTIVE_CHECK = 4000, IDLE_CHECK = 60000, PENDING_CHECK = 1000, SETTLE = 250;
+// Drawn for this package on a 24 px grid.
+const GLYPHS = {
+  start: 'M4 4l11 11M20 4 9 15M13 17l4-4M11 17l-4-4M15.2 15.2 20 20M8.8 15.2 4 20', stop: 'M6 21V3.5M6 4.5h12l-3 4 3 4H6',
+  pause: 'M8.5 5v14M15.5 5v14', resume: 'm8 5 11 7-11 7Z', previous: 'M20 12H5M11 6l-6 6 6 6', next: 'M4 12h15M13 6l6 6-6 6',
+  nextRound: 'M19.4 8.6a8.2 8.2 0 1 0 .6 5M20 3.6v5.2h-5.2M9 12.4h6M12 9.4v6',
+  deal: 'M8.5 6.5 16 4.6a1 1 0 0 1 1.2.7l2.8 11a1 1 0 0 1-.7 1.2l-7.5 1.9a1 1 0 0 1-1.200-.7L7.800 7.700a1 1 0 0 1 .7-1.200ZM7 9.500l-2.400.900a1 1 0 0 0-.6 1.300l3.300 8.300a1 1 0 0 0 1.300.6l2.400-.9M14 9.300l1.900 2.200-.7 2.800-1.900-2.200Z',
+  beginRound: 'M12 3.500l2.300 5 5.400.600-4 3.700 1.100 5.400L12 15.500l-4.800 2.700 1.100-5.400-4-3.700 5.400-.6Z',
+  add: 'M5.8 8a3.7 3.7 0 1 0 7.4 0 3.7 3.7 0 1 0-7.4 0M2.8 20c.2-4 2.6-6 6.7-6 2 0 3.6.5 4.8 1.4M18.5 14v7M15 17.5h7',
+  deck: 'M7 3.500h9a1.500 1.500 0 0 1 1.500 1.500v11a1.500 1.500 0 0 1-1.500 1.500H7A1.500 1.500 0 0 1 5.500 16V5A1.500 1.500 0 0 1 7 3.500ZM8.500 20.500h10a2 2 0 0 0 2-2v-11M11.500 7.500l2.200 3-2.200 3-2.200-3Z',
+  holding: 'M7 3.5h10M7 20.5h10M8.500 3.500c0 4.500 7 5 7 8.500s-7 4-7 8.500M15.500 3.500c0 4.500-7 5-7 8.500s7 4 7 8.500',
+  benny: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17ZM12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10ZM12 3.500V7M12 17v3.500M3.500 12H7M17 12h3.500',
+  minus: 'M6 12h12', plus: 'M12 6v12M6 12h12', actions: 'M12 5h.01M12 12h.01M12 19h.01',
+};
+const progressOf = kind => kind === 'deal' ? 'deal' : /start$/.test(kind) && kind !== 'round-start' ? 'start'
+  : /Round$|^round-start$|beginRound/.test(kind) ? 'round' : /Turn$|^hold-/.test(kind) ? 'turn' : kind === 'stop' ? 'stop' : 'update';
 
-/** Native APIs retain authorization and transaction boundaries; table storage never contains hidden card faces. */
-export function createTrackerController({ api, storage, sceneId, settings, compatibility, t = key => key }) {
-  const key = `initiative.scene.${safePart(sceneId)}`;
-  const intentKey = `${key}.intent.pending`, acknowledgedIntents = new Set();
-  let state, cards, publicRecord, owner, operation, privateRecord, intentRecord;
-  const hasIntent = kind => /^(transition-|benny-|hold-|command-)/.test(kind);
-  const completion = journal => publicRecord?.value.completedOperations?.find(receipt => receipt.id === journal.value.id
-    && receipt.owner === journal.value.owner && receipt.kind === journal.value.kind);
-  const paused = (record = publicRecord?.value) => state?.active === true && record?.paused === true
-    && record.pausedEncounterId === state.encounterId;
-  function deckSelection(record = publicRecord?.value ?? {}) {
-    // Existing configured choices are explicit scene choices. An inherited
-    // choice becomes fixed for the active encounter or its pending operation.
-    if (record.deckConfigured === true && (record.deckSource !== 'table' || state?.active || record.operation))
-      return { id: record.deckId, configured: true, source: record.deckSource ?? 'scene' };
-    const inherited = settings?.current?.deck;
-    if (inherited?.instanceId) return { id: inherited.instanceId, configured: true, source: 'table' };
-    return { id: record.deckSource === 'table' ? '' : record.deckId, configured: false, source: '' };
-  }
-  function snapshot() {
-    const stored = publicRecord?.value ?? {}, choice = deckSelection(stored), deck = choice.configured
-      ? cards?.decks?.find(value => value.id === choice.id) ?? null : null;
-    const tracker = { ...stored, deckId: choice.id ?? '', deckName: deck?.name ?? stored.deckName ?? '',
-      deckConfigured: choice.configured, deckSource: choice.source };
-    const cardFaces = {}, authorized = [];
-    for (const native of [...(cards?.hand ?? []), ...(cards?.cards ?? [])]) {
-      if (!deck || native.deck_instance_id !== deck.id || !native.frontUrl) continue;
-      try { authorized.push(nativeCardFacts(native, { deckId: deck.id })); } catch { /* Native hidden faces have no values. */ }
-    }
-    if (state?.active && tracker.encounterId === state.encounterId) for (const entry of state.combatants) {
-      const cardId = tracker.actionCards?.[entry.id];
-      const face = authorized.find(value => value.id === cardId)
-        ?? (cards?.isGM ? authorized.find(value => value.score === entry.initiative) : null);
-      if (face) cardFaces[entry.id] = { id: face.id, name: face.name, frontUrl: face.frontUrl, backUrl: face.backUrl };
-    }
-    return { state: cloneData(state), isGM: cards?.isGM === true, paused: paused(), tracker: cloneData(tracker),
-      deck: cloneData(deck), decks: cloneData(cards?.decks ?? []), cardFaces };
-  }
-  async function refresh() {
-    [state, cards, publicRecord] = await Promise.all([api.combat.state({ sceneId }), api.cards.state({ sceneId }), storage.table.get(key)]);
-    return snapshot();
-  }
-  async function syncPublic() {
-    publicRecord = await storage.table.get(key);
-    return snapshot();
-  }
-  function requireRunning() {
-    if (paused()) throw error('combat-paused');
-  }
-  function requireDeck() {
-    const selection = deckSelection();
-    if (!selection.configured) throw error('deck-required');
-    const choice = validateDeckChoice(cards, selection.id);
-    const deck = cards.decks.find(value => value.id === choice.id);
-    const available = Number(deck.draw_count || 0) + Number(deck.discard_count || 0)
-      + [...(cards.hand ?? []), ...(cards.cards ?? [])].filter(value => value.deck_instance_id === choice.id).length;
-    if (available < 1) throw error('deck-empty');
-    return deck;
-  }
-  async function pinDeck() {
-    const deck = requireDeck();
-    if (publicRecord?.value.deckConfigured === true && publicRecord.value.deckId === deck.id) return deck;
-    await writePublic(value => {
-      const current = deckSelection(value);
-      if (current.id !== deck.id || !current.configured) throw error('conflict');
-      if (value.operation && value.deckId !== deck.id) throw error('operation-busy');
-      const changed = value.deckId !== deck.id || value.deckConfigured !== true;
-      value.deckId = deck.id; value.deckName = deck.name; value.deckConfigured = true; value.deckSource = current.source;
-      if (changed) { value.needsShuffle = true; value.actionCards = {}; }
-    });
-    return deck;
-  }
-  async function selectDeck(deckId) {
-    await refresh();
-    const choice = validateDeckChoice(cards, deckId);
-    if (state.active) throw error('deck-locked');
-    await writePublic(value => {
-      if (value.operation) throw error('operation-busy');
-      value.deckConfigured = true; value.deckId = choice.id; value.deckName = choice.name; value.deckSource = 'scene';
-      value.needsShuffle = true; value.actionCards = {};
-    });
-    return snapshot();
-  }
-  async function setPaused(value) {
-    await refresh();
-    if (!cards.isGM) throw error('permission_denied');
-    if (!state.active) throw error('combat-not-started');
-    await writePublic(record => {
-      if (record.operation) throw error('operation-busy');
-      record.paused = value;
-      record.pausedEncounterId = value ? state.encounterId : '';
-    });
-    return snapshot();
-  }
-  async function writePublic(update) {
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const current = await storage.table.get(key), value = cloneData(current?.value ?? { schemaVersion: 1, deckId: '', encounterId: '', round: 0, needsShuffle: false, phase: 'ready', gmBennies: 0 });
-      if (operation && value.operation && value.operation.id !== operation.id) throw error('operation-busy');
-      update(value);
-      try { publicRecord = await storage.table.set(key, value, { expectedRevision: current?.revision ?? null }); return value; }
-      catch (failure) { if (failure.code !== 'conflict' || attempt === 3) throw failure; }
-    }
-  }
-  async function ownerId() {
-    if (owner) return owner;
-    let value = await storage.user.get('initiative.owner');
-    if (!value) {
-      try { value = await storage.user.set('initiative.owner', uuid(), { expectedRevision: null }); }
-      catch (failure) { if (failure.code !== 'conflict') throw failure; value = await storage.user.get('initiative.owner'); }
-    }
-    return owner = value.value;
-  }
-  async function acknowledgeIntent(journal) {
-    const confirmed = await refresh();
-    if (!completion(journal)) throw error('operation-busy');
-    acknowledgedIntents.add(journal.value.id);
-    // Confirmation is durable before optional deletion. A cleanup failure must
-    // not turn a successfully confirmed action into a retryable mutation.
-    try {
-      let current = await storage.user.get(intentKey);
-      if (current?.value.id === journal.value.id) {
-        if (!current.value.confirmed) current = await storage.user.set(intentKey, {...current.value, confirmed: true}, {expectedRevision: current.revision});
-        try { await storage.user.delete(intentKey, {expectedRevision: current.revision}); } catch { /* A confirmed pointer can be replaced by the next intent. */ }
-      }
-    } catch { /* The completed public receipt still prevents a duplicate after remount. */ }
-    return confirmed;
-  }
-  async function recoverIntent(kind) {
-    if (!cards?.isGM) return null;
-    const journal = await storage.user.get(intentKey);
-    if (!journal || journal.value.confirmed || acknowledgedIntents.has(journal.value.id)) return null;
-    if (completion(journal)?.cancelled) {
-      if (journal.value.kind === kind) return journal;
-      await acknowledgeIntent(journal); return null;
-    }
-    if (journal.value.kind !== kind) throw error('operation-busy');
-    if (completion(journal)) return journal;
-    if (journal.value.stage === 'running' && publicRecord?.value.operation?.id !== journal.value.id) throw error('operation-busy');
-    return null;
-  }
-  async function reserveIntent(kind, round, owner, pending, details) {
-    const current = await storage.user.get(intentKey);
-    if (current && !current.value.confirmed && !acknowledgedIntents.has(current.value.id)) {
-      if (current.value.kind !== kind || current.value.owner !== owner) throw error('operation-busy');
-      if (current.value.stage === 'running' && pending?.id !== current.value.id) throw error('operation-busy');
-      if (!pending && current.value.encounterId !== state.encounterId) throw error('operation-busy');
-      return current;
-    }
-    const value = {id: pending?.id || uuid(), owner, kind, round, encounterId: state.encounterId,
-      details: cloneData(details), stage: pending ? 'running' : 'prepared', confirmed: false};
-    return storage.user.set(intentKey, value, {expectedRevision: current?.revision ?? null});
-  }
-  function recordCompletion(value, completed, cancelled = false) {
-    const previous = Array.isArray(value.completedOperations) ? value.completedOperations : [];
-    value.completedOperations = [...previous.filter(receipt => receipt.id !== completed.id),
-      {id: completed.id, owner: completed.owner, kind: completed.kind, round: completed.round, ...(cancelled ? {cancelled: true} : {})}].slice(-32);
-  }
-  async function begin(kind, round, requestedId, details = {}) {
-    await refresh(); if (!cards.isGM) throw error('permission_denied');
-    const progressesCombat = !kind.startsWith('gm-benny-');
-    if (progressesCombat) {requireRunning(); await compatibility?.assertReady();}
-    const owner = await ownerId();
-    const pending = publicRecord?.value?.operation;
-    if (pending && (pending.owner !== owner || pending.kind !== kind || requestedId && pending.id !== requestedId)) throw error('operation-busy');
-    if (hasIntent(kind)) {
-      const recovered = await recoverIntent(kind);
-      if (recovered) return {completed: true, journal: recovered};
-      intentRecord = await reserveIntent(kind, round, owner, pending, details); requestedId = intentRecord.value.id;
-    }
-    if (pending) {
-      if (pending.owner !== owner || pending.kind !== kind || requestedId && pending.id !== requestedId) throw error('operation-busy');
-      operation = pending;
-    } else {
-      operation = { id: requestedId || uuid(), owner, kind, round, requests: {} };
-      await writePublic(value => {
-        if (value.operation) throw error('operation-busy');
-        if (progressesCombat && paused(value)) throw error('combat-paused');
-        value.operation = operation;
-      });
-    }
-    if (hasIntent(kind) && intentRecord.value.stage !== 'running') intentRecord = await storage.user.set(intentKey,
-      {...intentRecord.value, stage: 'running'}, {expectedRevision: intentRecord.revision});
-    privateRecord = await storage.user.get(`${key}.operation.${operation.id}`);
-    if (!privateRecord) privateRecord = await storage.user.set(`${key}.operation.${operation.id}`, {
-      groups: null, selected: {}, stepKeys: [], jokersWild: settings?.current?.rules?.jokersWild !== false,
-    }, { expectedRevision: null });
-    return {completed: false, journal: hasIntent(kind) ? intentRecord : null};
-  }
-  async function savePrivate(value) {
-    privateRecord = await storage.user.set(`${key}.operation.${operation.id}`, value, { expectedRevision: privateRecord.revision });
-  }
-  async function nativeStep(name, domain, method, build, reconcile) {
-    const stepKey = `${key}.step.${operation.id}.${safePart(name)}`;
-    let saved = await storage.user.get(stepKey);
-    if (saved?.value.done) return cloneData(saved.value.result);
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (reconcile && saved) {
-        const confirmed = await reconcile(saved.value.requestId);
-        if (confirmed) {
-          saved = await storage.user.set(stepKey, { ...saved.value, done: true, result: confirmed }, { expectedRevision: saved.revision });
-          return confirmed;
-        }
-      }
-      if (!saved) {
-        const requestId = uuid(), payload = await build(requestId);
-        await writePublic(value => { value.operation.requests[name] = requestId; });
-        const value = { requestId, payload, done: false };
-        saved = await storage.user.set(stepKey, value, { expectedRevision: null });
-        const metadata = cloneData(privateRecord.value); metadata.stepKeys.push(stepKey); await savePrivate(metadata);
-      }
-      try {
-        const result = await api[domain][method](saved.value.payload, { requestId: saved.value.requestId });
-        saved = await storage.user.set(stepKey, { ...saved.value, done: true, result }, { expectedRevision: saved.revision });
-        return result;
-      } catch (failure) {
-        if (failure.code !== 'conflict' || attempt === 3) throw failure;
-        if (reconcile) {
-          const confirmed = await reconcile(saved.value.requestId);
-          if (confirmed) {
-            saved = await storage.user.set(stepKey, { ...saved.value, done: true, result: confirmed }, { expectedRevision: saved.revision });
-            return confirmed;
-          }
-        }
-        // A rejected version did not mutate. Rebase with a NEW command identity.
-        await storage.user.delete(stepKey, { expectedRevision: saved.revision }); saved = null;
-      }
-    }
-  }
-  async function actorStep(name, entry, change) {
-    const read = () => api.actors.sheet(entry.actor_id, sheetContext(entry));
-    return nativeStep(name, 'actors', 'saveSheet', async requestId => {
-      const current = await read(); if (!current.canEdit) throw error('permission_denied');
-      let data = cloneData(current.data); const changed = change(data); if (changed && typeof changed === 'object') data = changed; data.combat ??= {};
-      data.combat.trackerOperations = [...(Array.isArray(data.combat.trackerOperations) ? data.combat.trackerOperations : []), requestId].slice(-16);
-      return { actorId: entry.actor_id, tokenId: entry.token_id ?? null, name: current.name, version: current.version, sheetVersion: current.sheetVersion, data };
-    }, async requestId => {
-      const current = await read(); return current.data?.combat?.trackerOperations?.includes(requestId) ? current : null;
-    });
-  }
-  async function combatStep(name, method, payload = {}) {
-    return nativeStep(name, 'combat', method, async () => ({ ...payload, sceneId, version: (await api.combat.state({ sceneId })).version }));
-  }
-  async function clockPlan(combat, phases) {
-    const documents = new Map(), sources = new Map();
-    for (const entry of combat.combatants.slice(0, 64)) {
-      const view = await api.actors.sheet(entry.actor_id, sheetContext(entry));
-      const independent = !!view.tokenId, documentKey = independent ? ['token', view.tokenId] : ['actor', entry.actor_id];
-      sources.set(entry.id, {actorId: entry.actor_id, tokenId: entry.token_id ?? '', independent});
-      documents.set(JSON.stringify(documentKey), {documentKey,
-        entry: {actor_id: entry.actor_id, token_id: independent ? view.tokenId : null}});
-    }
-    return {documents: [...documents.values()], events: phases.map(phase => {
-      const source = sources.get(phase.entry.id);
-      if (!source) throw error('not_found');
-      return {...source, phase: phase.phase, roundBoundary: phase.roundBoundary};
-    })};
-  }
-  async function applyClockPlan(name, plan) {
-    for (const [index, document] of plan.documents.entries()) {
-      const advance = data => {
-        let value = data, changed = false;
-        const clockKeys = new Set();
-        for (const event of plan.events) {
-          const isCurrent = document.documentKey[0] === 'token'
-            ? document.entry.token_id === event.tokenId
-            : !event.independent && document.entry.actor_id === event.actorId;
-          const result = advanceClocks(value, {...event, isCurrent, documentKey: document.documentKey, clockKeys});
-          value = result.sheet; changed ||= result.changed;
-        }
-        return {sheet: value, changed};
-      };
-      const view = await api.actors.sheet(document.entry.actor_id, sheetContext(document.entry));
-      if (advance(view.data).changed) await actorStep(`clocks-${name}-${index}`, document.entry,
-        data => advance(data).sheet);
-    }
-  }
-  async function clockedCombatStep(name, method, payload = {}) {
-    if (!['nextTurn', 'nextRound'].includes(method)) return combatStep(name, method, payload);
-    const result = await nativeStep(name, 'combat', method, async () => {
-      const before = await api.combat.state({sceneId});
-      const metadata = cloneData(privateRecord.value);
-      metadata.clockPlans ??= {};
-      metadata.clockPlans[name] = await clockPlan(before, combatClockPhases(before, method));
-      // This recoverable plan commits before the native command. A rejected
-      // native CAS rebuilds it; a lost response reuses the accepted command UUID.
-      await savePrivate(metadata);
-      return {...payload, sceneId, version: before.version};
-    });
-    const plan = privateRecord.value.clockPlans?.[name];
-    if (!plan) throw error('clock-plan-missing');
-    await applyClockPlan(name, plan);
-    return result;
-  }
-  async function deckStep(name, method, deckId) {
-    return nativeStep(name, 'cards', method, async () => {
-      const deck = (await api.cards.state({ sceneId })).decks.find(value => value.id === deckId);
-      if (!deck) throw error('deck-not-found'); return { deck_instance_id: deckId, version: deck.version };
-    });
-  }
-  async function finish(update) {
-    const old = operation, metadata = privateRecord;
-    await writePublic(value => { update(value); if (hasIntent(old.kind)) recordCompletion(value, old); value.operation = null; });
-    const confirmed = await refresh();
-    operation = null; privateRecord = null;
-    // Once the public checkpoint commits, private receipts can be removed safely.
-    for (const stepKey of new Set(metadata.value.stepKeys)) {
-      try { const record = await storage.user.get(stepKey); if (record) await storage.user.delete(stepKey, { expectedRevision: record.revision }); } catch { /* Cleanup can be retried without changing the result. */ }
-    }
-    try { await storage.user.delete(`${key}.operation.${old.id}`, { expectedRevision: metadata.revision }); } catch { /* Nonessential cleanup. */ }
-    return confirmed;
-  }
-  const gmJournalKey = `${key}.gm-benny.pending`;
-  const grantTarget = entry => `${entry.actor_id}:${entry.token_id ?? ''}`;
-  async function clearGMJournal(journal) {
-    try {
-      const current = await storage.user.get(gmJournalKey);
-      if (current?.value.id === journal.value.id) await storage.user.delete(gmJournalKey, { expectedRevision: current.revision });
-    } catch { /* A completed public receipt makes journal cleanup safe to retry. */ }
-  }
-  async function beginGMBenny(kind, payload, validate) {
-    await refresh(); if (!cards.isGM) throw error('permission_denied');
-    let journal = await storage.user.get(gmJournalKey);
-    if (journal) {
-      if (journal.value.kind !== kind || JSON.stringify(journal.value.payload) !== JSON.stringify(payload)) throw error('operation-busy');
-      if (publicRecord?.value.gmBennyReceipts?.some(receipt => receipt.id === journal.value.id && receipt.stage === 'done')) {
-        await clearGMJournal(journal); operation = null; privateRecord = null;
-        return { journal, completed: true };
-      }
-    } else {
-      if (publicRecord?.value.operation) throw error('operation-busy');
-      await validate();
-      const value = { id: uuid(), kind, payload: cloneData(payload), owner: await ownerId() };
-      journal = await storage.user.set(gmJournalKey, value, { expectedRevision: null });
-    }
-    await begin(kind, state.round, journal.value.id);
-    return { journal, completed: false };
-  }
-  function gmReceipt(value, journal, stage) {
-    const prior = Array.isArray(value.gmBennyReceipts) ? value.gmBennyReceipts : [];
-    value.gmBennyReceipts = [...prior.filter(receipt => receipt.id !== journal.value.id),
-      { id: journal.value.id, kind: journal.value.kind, ...journal.value.payload, stage }].slice(-32);
-  }
-  async function adjustGMBennies(delta) {
-    if (!Number.isSafeInteger(delta) || !delta) throw error('invalid-benny-count');
-    const { journal, completed } = await beginGMBenny('gm-benny-adjust', { delta }, () => {
-      const amount = bennyCount(publicRecord?.value.gmBennies) + delta;
-      if (amount < 0) throw error('insufficient-gm-bennies');
-      if (!Number.isSafeInteger(amount)) throw error('invalid-benny-count');
-    });
-    if (completed) return refresh();
-    const result = await finish(value => {
-      if (!value.gmBennyReceipts?.some(receipt => receipt.id === journal.value.id && receipt.stage === 'done')) {
-        const amount = bennyCount(value.gmBennies) + delta;
-        if (amount < 0) throw error('insufficient-gm-bennies');
-        if (!Number.isSafeInteger(amount)) throw error('invalid-benny-count');
-        value.gmBennies = amount; gmReceipt(value, journal, 'done');
-      }
-    });
-    await clearGMJournal(journal); return result;
-  }
-  async function spendGMBenny(entry) {
-    const payload = { target: grantTarget(entry), actorId: entry.actor_id, tokenId: entry.token_id ?? null };
-    const { journal, completed } = await beginGMBenny('gm-benny-grant', payload, async () => {
-      if (bennyCount(publicRecord?.value.gmBennies) < 1) throw error('insufficient-gm-bennies');
-      const current = await api.actors.sheet(entry.actor_id, sheetContext(entry));
-      if (!current.canEdit) throw error('permission_denied');
-      if (!npcBennyTarget(current)) throw error('not-npc');
-      if (bennyCount(current.data?.resources?.bennies) > 0) throw error('benny-already-available');
-    });
-    if (completed) return refresh();
-    // The debit and its durable marker commit together before the native credit.
-    await writePublic(value => {
-      if (value.gmBennyReceipts?.some(receipt => receipt.id === journal.value.id)) return;
-      if (bennyCount(value.gmBennies) < 1) throw error('insufficient-gm-bennies');
-      value.gmBennies = bennyCount(value.gmBennies) - 1; gmReceipt(value, journal, 'funded');
-    });
-    await actorStep('gm-benny-credit', entry, data => {
-      data.resources ??= {}; data.resources.bennies = bennyCount(data.resources.bennies) + 1;
-    });
-    const result = await finish(value => { gmReceipt(value, journal, 'done'); });
-    await clearGMJournal(journal); return result;
-  }
-  async function ensureDeck() {
-    const deckId = requireDeck().id;
-    if (publicRecord.value.needsShuffle) await deckStep('deck-reset', 'reset', deckId);
-    return deckId;
-  }
-  async function draw(name, deckId) {
-    const result = await nativeStep(name, 'cards', 'draw', () => ({ deck_instance_id: deckId, count: 1, destination: 'hand', face_state: 'face_up' }));
-    if (!result.cards?.[0]) throw error('invalid-card-response');
-    try { return nativeCardFacts(result.cards[0], { deckId, requireFace: true }); }
-    catch { throw error('invalid-action-card'); }
-  }
-  async function dealRound() {
-    await refresh();
-    requireRunning();
-    if (!state.active || !state.combatants.length) return snapshot();
-    await pinDeck();
-    if (!publicRecord?.value.operation && publicRecord?.value.encounterId === state.encounterId && publicRecord?.value.round === state.round) return snapshot();
-    await begin('deal', state.round);
-    const deckId = await ensureDeck();
-    if (!privateRecord.value.groups) {
-      const sheets = new Map();
-      for (const entry of state.combatants) sheets.set(entry.id, (await api.actors.sheet(entry.actor_id, sheetContext(entry))).data);
-      const groups = groupCombatants(state.combatants, sheets), metadata = cloneData(privateRecord.value);
-      metadata.groups = groups; metadata.encounterId = state.encounterId; metadata.role = Object.fromEntries(state.combatants.map(entry => [entry.id, sheets.get(entry.id)?.profile?.role ?? '']));
-      const readyDeck = (await api.cards.state({ sceneId })).decks.find(value => value.id === deckId);
-      metadata.redrawLimit = Math.max(1, Math.trunc(Number(readyDeck?.draw_count) || 0));
-      await savePrivate(metadata);
-    }
-    const groups = privateRecord.value.groups;
-    for (let index = 0; index < groups.length; index++) {
-      const group = groups[index]; let selected = privateRecord.value.selected[index];
-      if (!selected) {
-        const candidates = [];
-        if (!group.config.holding) {
-          for (let slot = 0; slot < group.config.draw; slot++) {
-            let card;
-            for (let retry = 0; retry < privateRecord.value.redrawLimit; retry++) { card = await draw(`draw-${index}-${slot}-${retry}`, deckId); if (!mustRedraw(card, group.config)) break; }
-            if (mustRedraw(card, group.config)) throw error('invalid-action-card');
-            candidates.push(card);
-          }
-        }
-        selected = group.config.holding ? { holding: true, score: 0 } : selectCard(candidates, group.config.keep);
-        const metadata = cloneData(privateRecord.value); metadata.selected[index] = selected; await savePrivate(metadata);
-      }
-      for (let member = 0; member < group.combatants.length; member++) {
-        const entry = group.combatants[member];
-        await combatStep(`initiative-${index}-${member}`, 'setInitiative', { ...identity(entry), value: selected.score });
-      }
-    }
-    const selected = Object.values(privateRecord.value.selected);
-    const jokerCount = roleTest => selected.filter(card => card.joker).reduce((sum, card) => {
-      const index = Object.keys(privateRecord.value.selected).find(key => privateRecord.value.selected[key].id === card.id);
-      const role = privateRecord.value.role[groups[index]?.combatants[0]?.id]; return sum + (roleTest(role) ? 1 : 0);
-    }, 0);
-    const playerJokers = privateRecord.value.jokersWild !== false ? jokerCount(role => role === 'player' || role === 'ally') : 0;
-    const enemyJokers = privateRecord.value.jokersWild !== false ? jokerCount(role => role === 'enemy') : 0;
-    const jokerByActor = new Map();
-    for (let index = 0; index < groups.length; index++) for (const entry of groups[index].combatants) {
-      const sheet = await api.actors.sheet(entry.actor_id, sheetContext(entry));
-      const independent = !!sheet.tokenId;
-      const actorKey = independent ? entry.id : entry.actor_id;
-      const previous = jokerByActor.get(actorKey);
-      jokerByActor.set(actorKey, { entry: independent ? entry : { ...entry, token_id: null }, joker: !!privateRecord.value.selected[index].joker || previous?.joker === true });
-    }
-    let number = 0;
-    for (const value of jokerByActor.values()) await actorStep(`joker-${number++}`, value.entry, data => { data.combat ??= {}; data.combat.joker = value.joker; data.combat.cardInitiative = true; });
-    // Beneficiaries are explicit user role settings; actor type alone is never authorization.
-    if (playerJokers || enemyJokers) {
-      const actors = await api.actors.list();
-      for (let index = 0; index < actors.length; index++) {
-        const entry = { actor_id: actors[index].id, token_id: null }, sheet = await api.actors.sheet(entry.actor_id);
-        const role = sheet.data?.profile?.role, wild = sheet.data?.profile?.kind === 'wild-card';
-        const amount = role === 'player' ? playerJokers : role === 'enemy' && wild ? enemyJokers : 0;
-        if (amount) await actorStep(`award-${index}`, entry, data => { data.resources ??= {}; data.resources.bennies = Math.max(0, Number(data.resources.bennies) || 0) + amount; });
-      }
-    }
-    const current = await api.combat.state({ sceneId }), first = current.combatants.find(entry => entry.initiative > 0 && !entry.defeated);
-    if (first) await combatStep('first-turn', 'setTurn', identity(first));
-    return finish(value => {
-      value.encounterId = privateRecord.value.encounterId; value.round = operation.round;
-      value.actionCards = {};
-      for (let index = 0; index < groups.length; index++) for (const entry of groups[index].combatants)
-        if (!entry.hidden && privateRecord.value.selected[index].id) value.actionCards[entry.id] = privateRecord.value.selected[index].id;
-      value.needsShuffle = selected.some(card => card.joker); value.phase = 'ready'; value.paused = false; value.pausedEncounterId = '';
-      value.gmBennies = Math.max(0, Number(value.gmBennies) || 0) + enemyJokers;
-    });
-  }
-  async function transition(method) {
-    await refresh();
-    requireRunning();
-    if (!cards.isGM) throw error('permission_denied');
-    const kind = `transition-${method}`, recovered = await recoverIntent(kind);
-    if (recovered) {
-      if (!completion(recovered)?.cancelled && state.active && (publicRecord?.value.round !== state.round || publicRecord?.value.encounterId !== state.encounterId)) await dealRound();
-      return acknowledgeIntent(recovered);
-    }
-    requireRunning();
-    if (method === 'start') await pinDeck();
-    if (publicRecord?.value.operation?.kind === 'deal') return dealRound();
-    if (publicRecord?.value.operation?.kind === 'round-start') return beginRound();
-    if (!publicRecord?.value.operation && state.active && publicRecord?.value.round !== state.round && method !== 'start') return dealRound();
-    const begun = await begin(kind, state.round);
-    if (begun.completed) {
-      if (state.active && (publicRecord?.value.round !== state.round || publicRecord?.value.encounterId !== state.encounterId)) await dealRound();
-      return acknowledgeIntent(begun.journal);
-    }
-    await clockedCombatStep('transition', method);
-    await finish(() => {});
-    if (state.active && (publicRecord?.value.round !== state.round || publicRecord?.value.encounterId !== state.encounterId)) await dealRound();
-    return acknowledgeIntent(begun.journal);
-  }
-  async function start() {
-    await refresh();
-    let journal = await storage.user.get(intentKey);
-    if (journal && completion(journal)?.cancelled) {await acknowledgeIntent(journal); journal = null;}
-    if (journal && !journal.value.confirmed && !acknowledgedIntents.has(journal.value.id)) return transition('start');
-    if (paused()) return setPaused(false);
-    await pinDeck();
-    if (state.active && publicRecord?.value.operation?.kind !== 'transition-start') return dealRound();
-    return transition('start');
-  }
-  async function beginRound() {
-    await refresh(); if (!cards.isGM) throw error('permission_denied');
-    requireRunning();
-    if (publicRecord?.value.phase === 'playing' && !publicRecord.value.operation) return snapshot();
-    await begin('round-start', state.round);
-    const first = state.combatants.find(entry => entry.initiative > 0 && !entry.defeated);
-    if (first) {
-      await combatStep('round-first', 'setTurn', identity(first));
-      if (!privateRecord.value.roundStartPlan) {
-        const metadata = cloneData(privateRecord.value);
-        metadata.roundStartPlan = await clockPlan(state, [{entry: first, phase: 'start', roundBoundary: false}]);
-        await savePrivate(metadata);
-      }
-      await applyClockPlan('round-start', privateRecord.value.roundStartPlan);
-    }
-    return finish(value => { value.phase = 'playing'; });
-  }
-  async function bennyCard(entry) {
-    await refresh();
-    const kind = `benny-${entry.actor_id}-${entry.token_id ?? ''}-${entry.id}`, recovered = await recoverIntent(kind);
-    if (recovered) return acknowledgeIntent(recovered);
-    if (!state.active) throw error('combat-not-started');
-    requireRunning(); if (publicRecord?.value.phase !== 'ready') throw error('round-already-started');
-    const before = await api.actors.sheet(entry.actor_id, sheetContext(entry));
-    if (!publicRecord?.value.operation && (Number(before.data?.resources?.bennies) || 0) < 1) throw error('insufficient-bennies');
-    const begun = await begin(kind, state.round, undefined, {initiative: entry.initiative});
-    if (begun.completed) return acknowledgeIntent(begun.journal);
-    const deckId = publicRecord.value.deckId, sheet = await api.actors.sheet(entry.actor_id, sheetContext(entry));
-    await actorStep('benny-pay', entry, data => { if ((Number(data.resources?.bennies) || 0) < 1) throw error('insufficient-bennies'); data.resources.bennies = Number(data.resources.bennies) - 1; });
-    let metadata = cloneData(privateRecord.value); metadata.paid = true; await savePrivate(metadata);
-    const drawn = await draw('benny-draw', deckId), existing = cardFromScore(begun.journal.value.details.initiative);
-    const chosen = privateRecord.value.bennyChoice ?? selectCard(existing ? [existing, drawn] : [drawn]);
-    const groupId = sheet.data?.profile?.initiative?.groupId;
-    const members = [entry];
-    if (groupId) for (const candidate of state.combatants) {
-      if (candidate.id === entry.id) continue;
-      const view = await api.actors.sheet(candidate.actor_id, sheetContext(candidate));
-      if (view.data?.profile?.initiative?.groupId === groupId) members.push(candidate);
-    }
-    if (!privateRecord.value.bennyChoice) {
-      metadata = cloneData(privateRecord.value); metadata.bennyChoice = chosen; metadata.bennyMembers = members; await savePrivate(metadata);
-    }
-    const targets = privateRecord.value.bennyMembers;
-    for (let index = 0; index < targets.length; index++) {
-      await combatStep(`benny-initiative-${index}`, 'setInitiative', { ...identity(targets[index]), value: chosen.score });
-      if (chosen.joker) await actorStep(`benny-joker-${index}`, targets[index], data => { data.combat ??= {}; data.combat.joker = true; });
-    }
-    // The fresh Joker must still award Bennies; call the same native actor reconciliation pattern.
-    if (drawn.joker && privateRecord.value.jokersWild !== false) {
-      const role = sheet.data?.profile?.role, actors = await api.actors.list();
-      for (let index = 0; index < actors.length; index++) {
-        const view = await api.actors.sheet(actors[index].id), targetRole = view.data?.profile?.role;
-        if ((role !== 'enemy' && targetRole === 'player') || (role === 'enemy' && targetRole === 'enemy' && view.data?.profile?.kind === 'wild-card'))
-          await actorStep(`benny-award-${index}`, { actor_id: actors[index].id }, data => { data.resources.bennies = Math.max(0, Number(data.resources.bennies) || 0) + 1; });
-      }
-    }
-    await finish(value => {
-      value.actionCards ??= {};
-      if (chosen.id) for (const member of targets) if (!member.hidden) value.actionCards[member.id] = chosen.id;
-      if (drawn.joker) value.needsShuffle = true;
-      if (drawn.joker && privateRecord.value.jokersWild !== false && sheet.data?.profile?.role === 'enemy') value.gmBennies = Math.max(0, Number(value.gmBennies) || 0) + 1;
-    });
-    return acknowledgeIntent(begun.journal);
-  }
-  async function hold(entry, holding) {
-    await refresh();
-    const kind = `hold-${entry.id}-${holding}`, recovered = await recoverIntent(kind);
-    if (recovered) {
-      if (!completion(recovered)?.cancelled && state.active && (publicRecord?.value.round !== state.round || publicRecord?.value.encounterId !== state.encounterId)) await dealRound();
-      return acknowledgeIntent(recovered);
-    }
-    if (!state.active) throw error('combat-not-started');
-    requireRunning();
-    const view = await api.actors.sheet(entry.actor_id, sheetContext(entry));
-    if (holding && (view.data.status?.shaken || view.data.status?.stunned || view.data.status?.incapacitated)) throw error('cannot-hold');
-    // Reserve the operation before changing the sheet or turn; another GM's
-    // pause cannot interleave with a partially completed Hold/Release action.
-    const begun = await begin(kind, state.round, undefined, {current: entry.current === true});
-    if (begun.completed) {
-      if (!completion(begun.journal)?.cancelled && state.active && (publicRecord?.value.round !== state.round || publicRecord?.value.encounterId !== state.encounterId)) await dealRound();
-      return acknowledgeIntent(begun.journal);
-    }
-    requireRunning();
-    await actorStep('holding-state', entry, data => { data.status ??= {}; data.status.holding = holding; });
-    if (holding && begun.journal.value.details.current) await clockedCombatStep('holding-next', 'nextTurn');
-    else if (!holding) await combatStep('holding-turn', 'setTurn', identity(entry));
-    await finish(() => {});
-    if (state.active && (publicRecord?.value.round !== state.round || publicRecord?.value.encounterId !== state.encounterId)) await dealRound();
-    return acknowledgeIntent(begun.journal);
-  }
-  async function command(method, payload) {
-    await refresh();
-    const kind = `command-${method}-${JSON.stringify(payload)}`, recovered = await recoverIntent(kind);
-    if (recovered) return acknowledgeIntent(recovered);
-    requireRunning();
-    const begun = await begin(kind, state.round); if (begun.completed) return acknowledgeIntent(begun.journal); requireRunning();
-    await combatStep('command', method, payload);
-    await finish(() => {}); return acknowledgeIntent(begun.journal);
-  }
-  async function stop() {
-    await refresh(); if (!cards.isGM) throw error('permission_denied');
-    if (publicRecord?.value.operation?.kind?.startsWith('gm-benny-')) throw error('operation-busy');
-    const cancelled = publicRecord?.value.operation, journal = await storage.user.get(intentKey);
-    const entries = state.combatants;
-    await api.combat.stop({ sceneId });
-    // A cancelled setup needs a fresh complete deck; its partial scores remain editable native state.
-    operation = null;
-    await writePublic(value => {
-      if (cancelled && hasIntent(cancelled.kind)) recordCompletion(value, cancelled, true);
-      if (journal && !journal.value.confirmed) recordCompletion(value, journal.value, true);
-      value.operation = null; value.round = 0; value.encounterId = ''; value.actionCards = {}; value.needsShuffle = true; value.phase = 'ready'; value.paused = false; value.pausedEncounterId = '';
-      if (value.deckSource === 'table') { value.deckConfigured = false; value.deckId = ''; value.deckName = ''; }
-    });
-    for (const entry of entries) {
-      const view = await api.actors.sheet(entry.actor_id, sheetContext(entry));
-      if (!view.data?.combat?.joker) continue;
-      const data = cloneData(view.data); data.combat.joker = false;
-      await api.actors.saveSheet({ actorId: entry.actor_id, tokenId: entry.token_id ?? null, name: view.name, version: view.version, sheetVersion: view.sheetVersion, data });
-    }
-    return journal && !journal.value.confirmed ? acknowledgeIntent(journal) : refresh();
-  }
-  return { refresh, syncPublic, snapshot, selectDeck, dealRound, beginRound, bennyCard, adjustGMBennies, spendGMBenny, hold, command, transition,
-    start, stop, pause: () => setPaused(true), resume: () => setPaused(false), next: () => transition('nextTurn'), previous: () => transition('previousTurn'),
-    nextRound: () => transition('nextRound'), previousRound: () => transition('previousRound') };
-}
-
+/** The package owns controls and rules; the native panel supplies its layout. */
 export async function mountCombatTracker(block, system) {
   const { root, api, storage, context, signal } = block, doc = root.ownerDocument, t = system.t;
   const controller = createTrackerController({ api, storage, sceneId: context.sceneId, settings: system.settings,
     compatibility: system.compatibility, t });
-  const shell = el(doc, 'section', 'gws-tracker gw-combat-panel'); shell.setAttribute('translate', 'no'); root.append(shell);
+  const shell = el(doc, 'section', 'gws-tracker gw-combat-panel'); shell.setAttribute('translate', 'no');
+  const target = el(doc, 'div', 'gw-combat-panel__state'); shell.append(target); root.append(shell);
+  // The host's delegated handlers stay on the containing panel. These controls own their events.
+  shell.addEventListener('click', event => event.stopPropagation(), { signal });
   const pending = new Set();
-  let view, busy = false, failure = '', disposed = false, retryTask, currentModal, synchronization;
-  const failureText = () => {const key=`tracker.error.${failure}`, value=t(key);return value===key?t('tracker.error.unavailable'):value;};
-  const focusedControl = () => shell.contains(doc.activeElement) ? { action: doc.activeElement.dataset.gwsTrackerAction,
-    id: doc.activeElement.closest('[data-gws-combatant]')?.dataset.gwsCombatant } : null;
+  let view, busy = false, progress = 'update', failure = '', disposed = false, retryTask, currentModal, actionMenu;
+  let reading, dirty = false, received = {}, rereadTimer, checkTimer, pendingTimer, pendingWait = PENDING_CHECK, pendingId, checkedAt = 0, lastRender = '';
+  // Each part keeps its nodes until its own content changes, so a turn rebuilds
+  // neither the other rows nor scrolling or focus.
+  const parts = new Map(), rows = new Map(), tools = new Map(), controls = new Set();
+  const lockable = (node, disabled) => { node.gwsLocked = !!disabled; node.disabled = busy || node.gwsLocked; controls.add(node); return node; };
+  function part(name, content, build) {
+    const saved = parts.get(name); if (saved?.content === content) return saved.node;
+    const node = build(); parts.set(name, { content, node }); return node;
+  }
+  function place(parent, nodes) {
+    const kept = new Set(nodes);
+    for (const child of [...parent.children]) if (!kept.has(child)) child.remove();
+    nodes.forEach((node, index) => { if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] || null); });
+    return parent;
+  }
+  const failureText = () => { const key = `tracker.error.${failure}`, value = t(key); return value === key ? t('tracker.error.unavailable') : value; };
+  // The host sends an empty name when this member may not know who it is.
+  const nameOf = entry => String(entry?.name || '').trim() || t('tracker.unknown');
+  function glyph(name) {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = doc.createElementNS(svg.namespaceURI, 'path');
+    for (const [key, value] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
+    path.setAttribute('d', GLYPHS[name]); svg.append(path); return svg;
+  }
+
+  // Commands
   function updateModalControls() {
     if (!currentModal?.isConnected) return;
     for (const node of currentModal.querySelectorAll('[data-gws-tracker-modal-button]'))
-      node.disabled = busy || view?.paused === true && node.dataset.gwsPauseAllowed !== 'true' || node.dataset.gwsCommitted === 'true' || node.dataset.gwsTrackerUnavailable === 'true';
-    let notice = currentModal.querySelector('.gws-modal-pause');
-    if (view?.paused && currentModal.dataset.gwsPauseAllowed !== 'true') {
-      if (!notice) { notice = el(doc, 'p', 'gws-modal-pause gws-tracker-paused', () => t('tracker.pausedHint')); notice.setAttribute('role', 'status'); currentModal.append(notice); }
-    } else notice?.remove();
+      node.disabled = busy || view?.paused === true || node.dataset.gwsCommitted === 'true' || node.dataset.gwsTrackerUnavailable === 'true';
   }
-  async function run(task) {
-    if (busy || disposed) return; const focus = focusedControl(); busy = true; failure = ''; retryTask = task; shell.setAttribute('aria-busy', 'true');
-    for (const node of [...shell.querySelectorAll('button'), ...(currentModal?.querySelectorAll('[data-gws-tracker-modal-button]') ?? [])]) node.disabled = true;
-    let complete;
-    const completion = new Promise(resolve => { complete = resolve; }); pending.add(completion);
-    const work = Promise.resolve().then(async () => { await synchronization; return task(); });
-    try { await work; view = await controller.refresh(); } catch (error) {
-      failure = error.code || 'unavailable';
-      if (currentModal?.isConnected) {
-        let notice = currentModal.querySelector('.gws-modal-notice');
-        if (!notice) { notice = el(doc, 'p', 'gws-modal-notice'); notice.setAttribute('role', 'alert'); currentModal.append(notice); }
-        bindTranslation(notice,'textContent',failureText);
+  function modalFailure() {
+    if (!currentModal?.isConnected) return;
+    let notice = currentModal.querySelector('.gws-modal-notice');
+    if (!notice) { notice = el(doc, 'p', 'gws-modal-notice'); notice.setAttribute('role', 'alert'); currentModal.append(notice); }
+    bindTranslation(notice, 'textContent', failureText);
+  }
+  async function run(task, status = 'update') {
+    if (busy || disposed) return;
+    const holder = actionMenu?.trigger || (shell.contains(doc.activeElement) ? doc.activeElement : null);
+    busy = true; progress = status; failure = ''; retryTask = task; render(); updateModalControls();
+    let complete; const completion = new Promise(resolve => { complete = resolve; }); pending.add(completion);
+    try {
+      await reading; if (disposed) return;
+      await task(); retryTask = undefined;
+    } catch (error) { failure = error.code || 'unavailable'; modalFailure(); await controller.refresh().catch(() => {}); }
+    finally {
+      busy = false; pending.delete(completion); complete();
+      if (!disposed) {
+        // Every command ends with an authorized read; older event projections stay out.
+        if (received.state?.version <= controller.snapshot().state?.version) received = {};
+        view = controller.snapshot(); render(); updateModalControls(); returnFocus(holder); watchPending();
+        if (dirty && (received.state || received.cards)) void synchronize();
+        dirty = false;
       }
     }
-    finally {
-      busy = false; shell.removeAttribute('aria-busy');
-      updateModalControls();
-      if (!disposed) render(focus);
-      pending.delete(completion); complete();
+  }
+  function returnFocus(holder) {
+    if (!holder || currentModal?.isConnected || doc.activeElement && doc.activeElement !== doc.body) return;
+    const { gwsTrackerMenu: menu, gwsTrackerAction: action } = holder.dataset;
+    const next = holder.isConnected && !holder.disabled ? holder : menu ? target.querySelector(`[data-gws-tracker-menu="${CSS.escape(menu)}"]`)
+      : target.querySelector('[data-gws-tracker-primary]:not(:disabled)') ?? (action ? target.querySelector(`[data-gws-tracker-action="${action}"]`) : null);
+    if (next && !next.disabled) next.focus({ preventScroll: true });
+  }
+  function button(key, task, { icon, status, primary = false, danger = false } = {}) {
+    const node = el(doc, 'button', icon ? 'gw-combat-icon' : 'gws-button', icon ? undefined : () => t(key)); node.type = 'button'; node.dataset.gwsTrackerAction = key;
+    if (icon) { node.append(glyph(icon)); bindTranslation(node, 'aria-label', () => t(key)); bindTranslation(node, 'title', () => t(key)); }
+    if (primary) node.classList.add('gw-combat-icon--primary'); if (danger) node.classList.add('gw-combat-icon--danger');
+    node.addEventListener('click', () => void run(task, status), { signal }); return node;
+  }
+  /** One toolbar button, kept for as long as the panel is open. */
+  function tool(key, task, { disabled = false, labelled = false, ...options } = {}) {
+    let node = tools.get(key);
+    if (!node) {
+      node = button(key, task, options); tools.set(key, node);
+      if (labelled) { node.classList.add('gws-tracker-main'); node.dataset.gwsTrackerPrimary = ''; node.append(el(doc, 'span', '', () => t(key))); }
     }
+    return lockable(node, disabled);
   }
-  function button(key, action, disabled = false, labelled = true) {
-    const node = el(doc, 'button', 'gws-button', labelled ? () => t(key) : undefined); node.type = 'button'; node.disabled = busy || disabled; node.dataset.gwsTrackerAction = key;
-    node.addEventListener('click', () => void run(action), { signal }); return node;
+
+  // Panel
+  const isPending = () => !!view.tracker.operation, isLocked = () => view.paused || isPending();
+  function header(state, shown) {
+    const current = shown.find(entry => entry.current || entry.is_current), index = shown.indexOf(current);
+    const next = shown.find(entry => entry.is_next) || (current ? shown.slice(index + 1).find(entry => !entry.defeated) : null);
+    const node = part('header', JSON.stringify([state.active, state.round, current?.id, current?.name]), () => {
+      const value = el(doc, 'header', 'gw-combat-header');
+      value.append(el(doc, 'strong', 'gw-combat-header__title', () => t(state.active ? 'tracker.round' : 'tracker.inactive', { round: state.round })));
+      if (state.active && current) value.append(el(doc, 'span', 'gw-combat-header__current', () => nameOf(current)));
+      return value;
+    });
+    // Progress takes the place of the next name, so the list never moves.
+    const running = busy ? progress : isPending() && !view.resumable ? progressOf(view.tracker.operation.kind) : '';
+    const aside = part('aside', '', () => el(doc, 'div', 'gws-tracker-aside'));
+    node.classList.toggle('is-running', !!running);
+    place(aside, [...state.active && next && view.dealt ? [part('next', JSON.stringify([next.id, next.name]), () => el(doc, 'span', 'gw-combat-header__next', () => t('tracker.nextUp', { name: nameOf(next) })))] : [],
+      ...running ? [part('progress', running, () => { const label = el(doc, 'span', 'gws-tracker-progress', () => t(`tracker.progress.${running}`)); label.setAttribute('role', 'status'); return label; })] : []]);
+    if (aside.parentElement !== node) node.append(aside);
+    return node;
   }
-  const glyphs = {
-    play: ['M7 4l13 8-13 8z'], pause: ['M7 4v16M17 4v16'], stop: ['M5 5h14v14H5z'],
-    previous: ['m15 5-7 7 7 7'], next: ['m9 5 7 7-7 7'], round: ['M20 7V2l-5 5', 'M20 7a9 9 0 1 0 1 8'],
-    add: ['M12 4v16M4 12h16'], cards: ['M4 5h13v16H4z', 'M8 2h13v16'],
-    settings: ['M4 6h16M4 12h16M4 18h16', 'M8 3v6M16 9v6M10 15v6'],
-    more: ['M12 5h.01M12 12h.01M12 19h.01'], benny: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z', 'M8 9h5a2 2 0 0 1 0 4H8m0-4v7h5a2 2 0 0 0 0-4'],
-  };
-  function glyph(name) {
-    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.8'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round'); svg.setAttribute('aria-hidden', 'true');
-    for (const d of glyphs[name] || glyphs.more) { const path = doc.createElementNS(svg.namespaceURI, 'path'); path.setAttribute('d', d); svg.append(path); }
-    return svg;
+  /** The wide button is always the next thing to do in the fight. */
+  function primary(state) {
+    const locked = isPending(), options = { labelled: true, primary: true, disabled: locked };
+    if (!state.active) return tool('tracker.start', controller.start, { ...options, icon: 'start', status: 'start', disabled: locked || !state.combatants.length || !view.deck });
+    if (view.paused) return tool('tracker.resume', controller.resume, { ...options, icon: 'resume' });
+    if (!view.dealt) return tool('tracker.deal', () => controller.dealRound(), { ...options, icon: 'deal', status: 'deal' });
+    if (view.tracker.phase !== 'playing') return tool('tracker.beginRound', controller.beginRound, { ...options, icon: 'beginRound', status: 'round' });
+    return tool('tracker.next', controller.next, { ...options, icon: 'next', status: 'turn' });
   }
-  function iconButton(key, icon, action, disabled = false, primary = false) {
-    const node = button(key, action, disabled, false); node.className = `gw-combat-icon${primary ? ' gw-combat-icon--primary' : ''}`;
-    bindTranslation(node,'aria-label',() => t(key));bindTranslation(node,'title',() => t(key));node.replaceChildren(glyph(icon));return node;
+  function toolbars(state) {
+    const locked = isLocked(), playing = view.dealt && view.tracker.phase === 'playing';
+    const main = part('toolbar', '', () => el(doc, 'div', 'gw-combat-toolbar')), second = part('rollbar', '', () => el(doc, 'div', 'gw-combat-rollbar'));
+    place(main, !state.active ? [primary(state)] : [
+      tool('tracker.previous', controller.previous, { icon: 'previous', status: 'turn', disabled: locked || !view.dealt }), primary(state),
+      tool('tracker.nextRound', controller.nextRound, { icon: 'nextRound', status: 'round', disabled: locked || !playing }),
+      ...view.paused ? [] : [tool('tracker.pause', controller.pause, { icon: 'pause', disabled: locked })],
+      tool('tracker.stop', controller.stop, { icon: 'stop', status: 'stop', danger: true }),
+    ]);
+    const bennies = bennyCount(view.tracker.gmBennies), pool = part('bennies', '', () => {
+      const node = el(doc, 'div', 'gws-tracker-bennies'); node.setAttribute('role', 'group'); bindTranslation(node, 'aria-label', () => t('tracker.gmBennies'));
+      const label = el(doc, 'span', 'gws-tracker-bennies-label'); label.append(glyph('benny'), el(doc, 'span', '', () => t('tracker.gmBennies'))); node.append(label); return node;
+    });
+    const count = part('benny-count', String(bennies), () => { const node = el(doc, 'output', '', String(bennies)); node.setAttribute('aria-live', 'polite'); return node; });
+    place(pool, [pool.firstElementChild, tool('tracker.gmBennyRemove', () => controller.adjustGMBennies(-1), { icon: 'minus', disabled: isPending() || !bennies }), count,
+      tool('tracker.gmBennyAdd', () => controller.adjustGMBennies(1), { icon: 'plus', disabled: isPending() })]);
+    place(second, [pool, tool('tracker.add', add, { icon: 'add', disabled: locked }), tool('tracker.configureDeck', deckSettings, { icon: 'deck', disabled: state.active || isPending() })]);
+    return [main, second];
+  }
+  function notices(state) {
+    const shown = [], { isGM } = view, resumable = isGM && !busy && view.resumable;
+    if (view.paused) shown.push(part('paused', '', () => el(doc, 'p', 'gws-tracker-status gws-tracker-paused', () => t('tracker.paused'))));
+    else if (state.active && !view.dealt && !isGM) shown.push(part('waiting', '', () => el(doc, 'p', 'gws-tracker-status', () => t('tracker.notDealt'))));
+    else if (state.active && view.dealt && view.tracker.phase !== 'playing') shown.push(part('phase', '', () => el(doc, 'p', 'gws-tracker-status gws-tracker-phase', () => t('tracker.ready'))));
+    if (isGM && !state.active && !view.deck) shown.push(part('deck', '', () => {
+      const node = el(doc, 'div', 'gws-tracker-status gws-tracker-deck-needed'); node.append(el(doc, 'span', '', () => t('tracker.deckNeeded')));
+      if (system.openSetup) node.append(lockable(button('tracker.chooseDeck', async () => { void system.openSetup(); }), false));
+      return node;
+    }));
+    if (failure || resumable) shown.push(part('failure', JSON.stringify([failure, resumable, !!retryTask]), () => {
+      const node = el(doc, 'div', `gws-tracker-status${failure ? ' gws-tracker-error' : ''}`); node.setAttribute('role', failure ? 'alert' : 'status');
+      node.append(el(doc, 'span', '', failure ? failureText : () => t('tracker.interrupted')));
+      if (resumable) node.append(lockable(button(failure ? 'common.retry' : 'tracker.finish', controller.finishPending, { status: progressOf(view.tracker.operation.kind) }), false));
+      else if (retryTask && !isPending()) node.append(lockable(button('common.retry', retryTask), false));
+      return node;
+    }));
+    const legacy = system.compatibility?.current;
+    if (legacy && legacy.state !== 'absent') {
+      const message = legacy.active ? 'tracker.error.legacy-server-active' : legacy.state === 'unknown' ? 'tracker.error.legacy-status-unavailable' : 'legacy.inactive';
+      shown.push(part('legacy', message, () => { const node = el(doc, 'div', 'gws-tracker-status gws-tracker-compatibility');
+        node.append(el(doc, 'span', '', () => t(message)), lockable(button('legacy.title', async () => { openLegacyMigration(block, system); }), false)); return node; }));
+    }
+    return shown;
   }
   function imageAddress(value) {
     if (typeof value !== 'string' || !value.trim()) return '';
     try { const url = new URL(value, doc.baseURI); return ['http:', 'https:'].includes(url.protocol) ? url.href : ''; } catch { return ''; }
   }
   function portrait(entry) {
-    const wrap = el(doc, 'span', 'gw-combat-combatant__portrait'), initial = el(doc, 'span', 'gw-combat-combatant__initial', String(entry.name || '?').trim().charAt(0).toUpperCase());
+    const wrap = el(doc, 'span', 'gw-combat-combatant__portrait'), initial = el(doc, 'span', 'gw-combat-combatant__initial', nameOf(entry).charAt(0).toUpperCase());
     wrap.setAttribute('aria-hidden', 'true'); wrap.append(initial);
     const source = imageAddress(entry.portrait_url || entry.portraitUrl || entry.token_url);
     if (source) {
-      const image = el(doc, 'img'); image.src = source; image.alt = ''; initial.hidden = true;
+      const image = el(doc, 'img'); image.src = source; image.alt = ''; image.loading = 'lazy'; initial.hidden = true;
       image.addEventListener('error', () => { image.remove(); initial.hidden = false; }, { once: true }); wrap.append(image);
     }
     return wrap;
   }
-  function cardThumbnail(entry, tracker) {
-    const face = tracker?.[entry.id], card = cardFromScore(entry.initiative);
-    const name = entry.initiative === 0 ? t('status.holding') : face?.name || cardDisplay(card);
-    const slot = el(doc, 'span', 'gw-combat-combatant__score gws-tracker-card'); slot.title = name;
-    slot.setAttribute('role', 'img'); slot.setAttribute('aria-label', name);
-    if(entry.initiative===0){bindTranslation(slot,'title',()=>t('status.holding'));bindTranslation(slot,'aria-label',()=>t('status.holding'));}
-    const fallback = el(doc, 'span', 'gws-card-fallback', entry.initiative===0 ? ()=>t('status.holding') : name); slot.append(fallback);
-    if (card?.suit === 'hearts' || card?.suit === 'diamonds' || /[♥♦]/.test(name)) slot.classList.add('is-red');
-    if (entry.initiative === 0) slot.classList.add('is-holding');
-    const source = imageAddress(face?.frontUrl);
-    if (source) {
-      const image = el(doc, 'img', 'gws-tracker-card-face'); image.src = source; image.alt = name; fallback.hidden = true;
-      const index = el(doc, 'span', 'gws-card-index', cardDisplay(card)); index.setAttribute('aria-hidden', 'true');
-      image.addEventListener('error', () => { image.remove(); index.remove(); fallback.hidden = false; }, { once: true }); slot.append(image, index);
+  /** The address of the dealt card. Packaged decks draw it for every member of the table. */
+  function cardImage(card, face) {
+    const deck = system.settings?.current?.deck;
+    if (card && deck?.themeId && deck.instanceId === view.tracker.deckId && system.asset) {
+      const name = card.joker ? `joker-${card.joker}` : `${card.suit}-${({ 11: 'j', 12: 'q', 13: 'k', 14: 'a' })[card.rank] ?? card.rank}`;
+      return imageAddress(system.asset(`assets/action-decks/${deck.themeId}/${name}.webp`));
     }
+    return imageAddress(face?.frontUrl);
+  }
+  /** The value in large type beside the whole card; the card opens at a readable size. */
+  function cardView(entry, face) {
+    const card = cardFromScore(entry.initiative), holding = entry.initiative === 0;
+    const name = () => holding ? t('status.holding') : card?.joker ? t('tracker.joker') : card ? cardDisplay(card) : face?.name || t('tracker.noCard');
+    const slot = el(doc, 'div', 'gw-combat-combatant__score gws-tracker-draw');
+    if (card?.suit === 'hearts' || card?.suit === 'diamonds') slot.classList.add('is-red');
+    if (card?.joker) slot.classList.add('is-joker');
+    const source = holding ? '' : cardImage(card, face);
+    const node = el(doc, source ? 'button' : 'span', 'gws-tracker-card'); if (source) node.type = 'button'; else node.setAttribute('role', 'img');
+    bindTranslation(node, 'aria-label', name);
+    const drawn = el(doc, 'span', 'gws-tracker-drawn'); drawn.setAttribute('aria-hidden', 'true');
+    if (holding) { node.classList.add('is-holding'); drawn.append(glyph('holding')); }
+    else if (card?.joker) drawn.append(glyph('beginRound'));
+    else if (card) { const [rank, suit] = cardDisplay(card).split(' '); drawn.append(el(doc, 'b', '', rank), el(doc, 'span', '', suit)); }
+    else node.classList.add('is-empty');
+    node.append(drawn); slot.append(node);
+    if (!source) { bindTranslation(node, 'title', name); return slot; }
+    const label = el(doc, 'span', 'gws-tracker-value', name), image = el(doc, 'img'); label.setAttribute('aria-hidden', 'true');
+    image.src = source; image.alt = ''; image.draggable = false; drawn.hidden = true; slot.prepend(label); node.prepend(image);
+    image.addEventListener('error', () => { image.remove(); label.remove(); drawn.hidden = false; node.disabled = true; closeZoom(); }, { once: true });
+    node.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') openZoom(node, source); }, { signal });
+    for (const type of ['pointerleave', 'blur']) node.addEventListener(type, closeZoom, { signal });
+    node.addEventListener('click', event => { if (zoom?.owner === node && event.detail === 0 || zoom?.pinned) closeZoom(); else openZoom(node, source, true); }, { signal });
     return slot;
+  }
+  let zoom;
+  function closeZoom() { zoom?.events.abort(); zoom?.node.remove(); zoom = undefined; }
+  function openZoom(owner, source, pinned = false) {
+    closeZoom();
+    const browser = doc.defaultView, node = el(doc, 'div', 'gws-tracker-zoom directory-context-menu'), events = new AbortController(), image = el(doc, 'img'); image.src = source; image.alt = ''; node.setAttribute('aria-hidden', 'true'); node.append(image);
+    const box = owner.getBoundingClientRect(), panel = shell.getBoundingClientRect(), width = Math.min(240, browser.innerWidth * .6), height = width * 1.5, gap = 12;
+    const left = panel.left - width - gap >= gap ? panel.left - width - gap : panel.right + width + gap * 2 <= browser.innerWidth ? panel.right + gap : Math.max(gap, box.left - width - gap);
+    node.style.width = `${width}px`; node.style.left = `${left}px`;
+    node.style.top = `${Math.max(gap, Math.min(browser.innerHeight - height - gap, box.top + box.height / 2 - height / 2))}px`;
+    // The host leaves Escape to an open menu; here it closes only the enlarged card.
+    doc.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeZoom(); } }, { signal: events.signal, capture: true });
+    doc.body.append(node); zoom = { node, owner, pinned, events };
   }
   function resourceBar(value, entry) {
     const max = Number(value.max), current = Number(value.value);
     if (!Number.isFinite(max) || max <= 0 || !Number.isFinite(current)) return null;
     const bar = el(doc, 'div', 'gw-combat-bar'), track = el(doc, 'span', 'gw-combat-bar__track'), fill = el(doc, 'span', 'gw-combat-bar__fill');
-    bar.setAttribute('role', 'img'); bar.setAttribute('aria-label', `${value.label || entry.name}: ${current}/${max}`);
+    bar.setAttribute('role', 'img'); bar.setAttribute('aria-label', `${value.label || nameOf(entry)}: ${current}/${max}`);
     fill.style.width = `${Math.max(0, Math.min(100, current / max * 100))}%`; track.append(fill);
     bar.append(track, el(doc, 'span', 'gw-combat-bar__value', `${current}/${max}`)); return bar;
   }
-  function modalButton(key, action, pauseAllowed = false) {
-    const node = el(doc, 'button', 'gws-button', () => t(key)); node.type = 'button'; node.disabled = busy; node.dataset.gwsTrackerModalButton = '';
-    node.dataset.gwsPauseAllowed = String(pauseAllowed);
-    node.addEventListener('click', () => { if (!busy) void run(action); }, { signal }); return node;
+  function combatant(entry, face, next, locked) {
+    const current = entry.current || entry.is_current;
+    const row = el(doc, 'article', 'gw-combat-combatant gws-tracker-row'); row.dataset.gwsCombatant = entry.id;
+    for (const [value, name] of [[current, 'is-current'], [next, 'is-next'], [entry.has_acted, 'has-acted'], [entry.defeated, 'is-defeated'], [entry.hidden, 'is-hidden-combatant']]) if (value) row.classList.add(name);
+    row.append(el(doc, 'span', `gw-combat-combatant__position${current ? ' gw-combat-combatant__turn-star' : ''}`, current ? '★' : String(entry.position)), portrait(entry));
+    const main = el(doc, 'div', 'gw-combat-combatant__main'); main.append(el(doc, 'span', 'gw-combat-combatant__name gws-tracker-name', () => nameOf(entry)));
+    const meta = [entry.conditions_count && `${entry.conditions_count} ⊘`, entry.effects_count && `${entry.effects_count} ✦`].filter(Boolean);
+    const holding = view.state.active && entry.initiative === 0;
+    if (meta.length || holding || entry.defeated || entry.hidden) main.append(el(doc, 'span', 'gw-combat-combatant__meta',
+      () => [...meta, holding && t('status.holding'), entry.defeated && t('tracker.defeated'), entry.hidden && t('tracker.hidden')].filter(Boolean).join(' · ')));
+    for (const value of entry.bars || (entry.bar ? [entry.bar] : [])) { const bar = resourceBar(value, entry); if (bar) main.append(bar); }
+    row.append(main); if (view.state.active) row.append(cardView(entry, face));
+    if (view.isGM) {
+      const slot = el(doc, 'div', 'gw-combat-combatant__actions'), trigger = el(doc, 'button', 'gw-combat-menu__trigger'); trigger.type = 'button';
+      trigger.dataset.gwsTrackerMenu = entry.id; trigger.dataset.gwsTrackerAction = 'tracker.actions'; trigger.append(glyph('actions'));
+      for (const name of ['aria-label', 'title']) bindTranslation(trigger, name, () => t('tracker.actions'));
+      trigger.setAttribute('aria-haspopup', 'menu'); trigger.setAttribute('aria-expanded', 'false');
+      trigger.addEventListener('click', () => void openActions(trigger, entry), { signal });
+      trigger.addEventListener('keydown', event => { if (['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); void openActions(trigger, entry, event.key === 'ArrowUp'); } }, { signal });
+      slot.append(lockable(trigger, locked)); row.append(slot);
+    }
+    return row;
   }
-  function render(restoreFocus) {
+  function list(state, shown) {
+    const node = part('list', '', () => el(doc, 'div', 'gw-combat-list')), locked = isLocked(), seen = new Set(), theme = system.settings?.current?.deck?.themeId;
+    const current = shown.findIndex(entry => entry.current || entry.is_current);
+    const next = shown.find(entry => entry.is_next) || (current < 0 ? null : shown.slice(current + 1).find(entry => !entry.defeated));
+    const entries = shown.map((value, index) => {
+      const entry = { ...value, position: value.position || index + 1 }, face = view.cardFaces[entry.id], isNext = state.active && value === next;
+      const content = JSON.stringify([entry, face, isNext, locked, view.isGM, state.active, theme]); seen.add(entry.id);
+      if (rows.get(entry.id)?.content !== content) rows.set(entry.id, { content, node: combatant(entry, face, isNext, locked) });
+      return rows.get(entry.id).node;
+    });
+    for (const id of rows.keys()) if (!seen.has(id)) rows.delete(id);
+    if (zoom && !entries.some(row => row.contains(zoom.owner))) closeZoom();
+    return place(node, entries.length ? entries : [part('empty', '', () => el(doc, 'p', 'tool-empty gw-combat-empty', () => t('tracker.empty')))]);
+  }
+  function render() {
     if (disposed) return;
-    const focused = restoreFocus ?? focusedControl();
-    updateModalControls();
-    shell.replaceChildren();
-    const state = view?.state, tracker = view?.tracker ?? {}, isGM = view?.isGM, paused = view?.paused === true;
-    const locked = paused || !!tracker.operation, panel = el(doc, 'div', 'gw-combat-panel__state'); shell.append(panel);
-    if (failure) { const notice = el(doc, 'p', 'gws-tracker-error', failureText); notice.setAttribute('role', 'alert'); shell.append(notice, button('common.retry', retryTask || controller.dealRound)); }
-    if (!state) { panel.append(el(doc, 'p', '', () => t('common.loading'))); return; }
-    const shown = state.combatants.filter(entry => isGM || !entry.hidden), current = shown.find(entry => entry.current || entry.is_current);
-    const next = shown.find(entry => entry.is_next) || (current ? shown[shown.indexOf(current) + 1] : null);
-    const header = el(doc, 'header', 'gw-combat-header');
-    header.append(el(doc, 'strong', 'gw-combat-header__title', () => t(state.active ? 'tracker.round' : 'tracker.inactive', { round: state.round })));
-    if (state.active && current) { const currentName = el(doc, 'span', 'gw-combat-header__current', current.name); bindTranslation(currentName,'title',()=>t('tracker.current'));header.append(currentName); }
-    if (state.active && next) header.append(el(doc, 'span', 'gw-combat-header__next', () => `${t('tracker.nextUp')}: ${next.name}`));
-    const status = el(doc, 'span', `gws-tracker-status${paused ? ' is-paused' : ''}`, () => t(!state.active ? 'tracker.inactive' : paused ? 'tracker.paused' : 'tracker.active'));
-    status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); header.append(status);
-    if (isGM) {
-      const pool = button('tracker.gmBennies', gmBennies, !!tracker.operation, false); pool.className = 'gws-gm-benny-count';
-      bindTranslation(pool,'aria-label',()=>`${t('tracker.gmBennies')}: ${bennyCount(tracker.gmBennies)}`);bindTranslation(pool,'title',()=>t('tracker.gmBennies'));
-      pool.replaceChildren(glyph('benny'), el(doc, 'output', '', String(bennyCount(tracker.gmBennies)))); header.append(pool);
-    }
-    panel.append(header);
-    const controls = el(doc, 'div', 'gw-combat-toolbar gws-tracker-toolbar');
-    if (isGM) {
-      const key = !state.active ? 'tracker.start' : paused ? 'tracker.resume' : 'tracker.pause';
-      controls.append(iconButton(key, !state.active || paused ? 'play' : 'pause', !state.active ? controller.start : paused ? controller.resume : controller.pause,
-        !state.active && (!state.combatants.length || !view.deck) || state.active && !!tracker.operation, true),
-        iconButton('tracker.stop', 'stop', controller.stop, !state.active),
-        iconButton('tracker.previous', 'previous', controller.previous, !state.active || locked),
-        iconButton('tracker.next', 'next', controller.next, !state.active || locked || tracker.phase !== 'playing', true),
-        iconButton('tracker.nextRound', 'round', controller.nextRound, !state.active || locked || tracker.phase !== 'playing'),
-        iconButton('tracker.add', 'add', add, locked),
-        iconButton('tracker.configureDeck', 'settings', deckSettings, state.active || !!tracker.operation));
-    }
-    panel.append(controls);
-    if (!isGM && state.active) panel.append(el(doc, 'p', 'gws-tracker-gm-controls', () => t('tracker.gmControls')));
-    const legacy = system.compatibility?.current;
-    if (legacy && legacy.state !== 'absent') {
-      const message = legacy.active ? 'tracker.error.legacy-server-active'
-        : legacy.state === 'unknown' ? 'tracker.error.legacy-status-unavailable' : 'legacy.inactive';
-      panel.append(el(doc, 'p', 'gws-tracker-compatibility', () => t(message)),
-        button('legacy.title', () => openLegacyMigration(block, system), busy));
-    }
-    if (!state.active && isGM && !view.deck) panel.append(el(doc, 'p', 'gws-tracker-deck-needed', () => t('tracker.deckNeeded')));
-    if (isGM) {
-      const deal = el(doc, 'div', 'gw-combat-rollbar');
-      deal.append(iconButton('tracker.deal', 'cards', controller.dealRound, !state.active || locked, true),
-        iconButton('tracker.beginRound', 'play', controller.beginRound, !state.active || locked || tracker.phase !== 'ready'));
-      panel.append(deal);
-    }
-    if (paused) panel.append(el(doc, 'p', 'gws-tracker-paused', () => t('tracker.pausedHint')));
-    if (tracker.phase === 'ready' && state.active && !locked && !busy) panel.append(el(doc, 'p', 'gws-tracker-phase', () => t('tracker.ready')));
-    if (!isGM && state.active && tracker.round !== state.round) panel.append(el(doc, 'p', '', () => t('tracker.awaitGM')));
-    const list = el(doc, 'div', 'gw-combat-list'); panel.append(list);
-    if (!shown.length) list.append(el(doc, 'p', 'tool-empty gw-combat-empty', () => t('tracker.empty')));
-    for (const [index, entry] of shown.entries()) {
-      const isCurrent = entry.current || entry.is_current;
-      const row = el(doc, 'article', `gw-combat-combatant gws-tracker-row${isCurrent ? ' is-current' : ''}${entry === next ? ' is-next' : ''}${entry.defeated ? ' is-defeated' : ''}${entry.hidden ? ' is-hidden-combatant' : ''}${entry.has_acted ? ' has-acted' : ''}`);
-      row.dataset.gwsCombatant = entry.id;
-      row.append(el(doc, 'span', `gw-combat-combatant__position${isCurrent ? ' gw-combat-combatant__turn-star' : ''}`, isCurrent ? '★' : entry.position || index + 1), portrait(entry));
-      const main = el(doc, 'div', 'gw-combat-combatant__main'); main.append(el(doc, 'span', 'gw-combat-combatant__name gws-tracker-name', entry.name));
-      const meta = [];
-      if (entry.conditions_count) meta.push(`${entry.conditions_count} ⊘`);
-      if (entry.effects_count) meta.push(`${entry.effects_count} ✦`);
-      if (entry.defeated) meta.push(()=>t('tracker.defeat'));
-      if (meta.length) main.append(el(doc, 'span', 'gw-combat-combatant__meta', () => meta.map(value=>typeof value==='function'?value():value).join(' · ')));
-      for (const value of entry.bars || (entry.bar ? [entry.bar] : [])) { const bar = resourceBar(value, entry); if (bar) main.append(bar); }
-      row.append(main, cardThumbnail(entry, view.cardFaces));
-      if (isGM) {
-        const actionsSlot = el(doc, 'div', 'gw-combat-combatant__actions');
-        const menu = iconButton('tracker.actions', 'more', () => actions(entry), locked); menu.className = 'gw-combat-menu__trigger'; actionsSlot.append(menu); row.append(actionsSlot);
-      }
-      list.append(row);
-    }
-    if (focused?.action) {
-      const scope = focused.id ? [...shell.querySelectorAll('[data-gws-combatant]')].find(row => row.dataset.gwsCombatant === focused.id) : shell;
-      const lifecycleAction = { 'tracker.start': 'tracker.pause', 'tracker.pause': 'tracker.resume', 'tracker.resume': 'tracker.pause', 'tracker.stop': 'tracker.start' }[focused.action];
-      const nodes = [...(scope?.querySelectorAll('[data-gws-tracker-action]') ?? [])];
-      (nodes.find(node => node.dataset.gwsTrackerAction === focused.action && !node.disabled)
-        ?? nodes.find(node => node.dataset.gwsTrackerAction === lifecycleAction && !node.disabled))?.focus();
-    }
+    const key = JSON.stringify([view, busy, failure, progress, !!retryTask, system.compatibility?.current?.state]);
+    if (key === lastRender) return;
+    lastRender = key;
+    const menuReturn = actionMenu?.trigger.dataset.gwsTrackerMenu; dismissActions();
+    shell.setAttribute('aria-busy', String(busy));
+    if (!view?.state) { place(target, [part('loading', '', () => el(doc, 'p', '', () => t('common.loading')))]); return; }
+    const { state, isGM } = view, shown = state.combatants.filter(entry => isGM || !entry.hidden);
+    target.classList.toggle('is-active', !!state.active);
+    place(target, [header(state, shown), ...isGM ? toolbars(state) : [], ...notices(state), list(state, shown)]);
+    for (const node of controls) if (target.contains(node)) node.disabled = busy || node.gwsLocked; else controls.delete(node);
+    if (menuReturn && !busy) target.querySelector(`[data-gws-tracker-menu="${CSS.escape(menuReturn)}"]`)?.focus({ preventScroll: true });
   }
-  async function deckSettings() {
-    const modal = openModal(api, doc, () => t('tracker.configureDeck'), signal, () => t('common.close'));
-    attachModal(modal, 'tracker.configureDeck');
-    const body = el(doc, 'div', 'gws-modal-body'), footer = el(doc, 'footer', 'gws-modal-footer'); modal.append(body, footer);
-    body.append(el(doc, 'p', 'gws-field-hint', () => t('tracker.deckHint')));
-    const fresh = await controller.refresh(); view = fresh;
-    if (fresh.state.active) body.append(el(doc, 'p', 'gws-tracker-phase', () => t('tracker.activeDeckLocked')));
-    const decks = fresh.decks || [];
-    for (const deck of decks) {
-      const row = el(doc, 'div', 'gws-tracker-choice');
-      const choose = modalButton('tracker.selectDeck', async () => { await controller.selectDeck(deck.id); modal.close(); });
-      choose.dataset.gwsTrackerUnavailable = String(fresh.state.active); choose.disabled = busy || fresh.state.active;
-      row.append(el(doc, 'strong', '', deck.name), choose); body.append(row);
-    }
-    if (!decks.length) body.append(el(doc, 'p', '', () => t('tracker.noDecks')));
-    const close = el(doc, 'button', 'gws-button', () => t('common.close')); close.type = 'button'; close.onclick = () => modal.close(); footer.append(close);
+
+  // Combatant menu
+  function dismissActions(restore = false) {
+    const menu = actionMenu; if (!menu) return;
+    actionMenu = null; menu.events.abort(); menu.node.remove(); menu.trigger.setAttribute('aria-expanded', 'false');
+    if (restore && menu.trigger.isConnected) menu.trigger.focus({ preventScroll: true });
   }
-  async function gmBennies() {
-    const modal = openModal(api, doc, () => t('tracker.gmBennies'), signal, () => t('common.close'));
-    attachModal(modal, 'tracker.gmBennies'); modal.dataset.gwsPauseAllowed = 'true';
-    const body = el(doc, 'div', 'gws-modal-body'), count = el(doc, 'output', 'gws-gm-benny-value', String(bennyCount(view.tracker.gmBennies)));
-    count.setAttribute('aria-live', 'polite'); body.append(el(doc, 'p', 'gws-field-hint', () => t('tracker.gmBennyHint')), count); modal.append(body);
-    let remove;
-    const adjust = delta => async () => {
-      const fresh = await controller.adjustGMBennies(delta); count.textContent = String(bennyCount(fresh.tracker.gmBennies));
-      remove.dataset.gwsTrackerUnavailable = String(!bennyCount(fresh.tracker.gmBennies));
-    };
-    const cannotRemove = !bennyCount(view.tracker.gmBennies);
-    remove = modalButton('tracker.gmBennyRemove', adjust(-1), true); remove.disabled = busy || cannotRemove;
-    remove.dataset.gwsTrackerUnavailable = String(cannotRemove);
-    body.append(remove, modalButton('tracker.gmBennyAdd', adjust(1), true));
-    const footer = el(doc, 'footer', 'gws-modal-footer'), close = el(doc, 'button', 'gws-button', () => t('common.close')); close.type = 'button'; close.onclick = () => modal.close(); footer.append(close); body.append(footer);
-  }
-  async function add() {
-    const modal = openModal(api, doc, () => t('tracker.add'), signal, () => t('common.close'));
-    attachModal(modal, 'tracker.add');
-    const body = el(doc, 'div', 'gws-modal-body'), footer = el(doc, 'footer', 'gws-modal-footer'); modal.append(body, footer);
-    body.append(el(doc, 'p', '', () => t('common.loading')));
-    const tokens = await api.tokens.list({ sceneId: context.sceneId }); body.replaceChildren();
-    for (const token of tokens) {
-      const control = modalButton('common.add', async () => { await controller.command('add', { tokenId: token.id }); control.dataset.gwsCommitted = 'true'; control.disabled = true; bindTranslation(control,'textContent',()=>t('sheet.added')); });
-      if (view.state.combatants.some(entry => entry.token_id === token.id)) { control.dataset.gwsCommitted = 'true'; control.disabled = true; bindTranslation(control,'textContent',()=>t('sheet.added')); }
-      const row = el(doc, 'div', 'gws-tracker-choice'); row.append(el(doc, 'span', '', token.name || token.token?.name || (() => t('actorType.npc'))), control); body.append(row);
+  async function openActions(trigger, entry, last = false) {
+    if (actionMenu?.trigger === trigger) { dismissActions(true); return; }
+    let sheet;
+    try { sheet = (await controller.readViews([entry])).get(entry.id); } catch (error) { failure = error.code || 'unavailable'; render(); return; }
+    if (disposed || busy || !trigger.isConnected) return;
+    const { state, tracker } = view, ready = state.active && view.dealt && tracker.phase === 'ready', holding = sheet.data?.status?.holding === true, entries = [];
+    const item = (key, task, disabled = false, status) => entries.push([key, task, disabled, status]);
+    item('tracker.setTurn', () => controller.command('setTurn', identity(entry)), !state.active || !view.dealt, 'turn');
+    item(holding ? 'tracker.release' : 'tracker.hold', () => controller.hold(entry, !holding), !state.active, 'turn');
+    item('tracker.bennyCard', () => controller.bennyCard(entry), !ready || bennyCount(sheet.data?.resources?.bennies) < 1, 'deal');
+    if (npcBennyTarget(sheet)) item('tracker.grantGMBenny', () => controller.spendGMBenny(entry), bennyCount(sheet.data?.resources?.bennies) > 0 || bennyCount(tracker.gmBennies) < 1);
+    item(entry.hidden ? 'tracker.reveal' : 'tracker.hide', () => controller.command('toggle', { ...identity(entry), hidden: !entry.hidden }));
+    item(entry.defeated ? 'tracker.restore' : 'tracker.defeat', () => controller.command('toggle', { ...identity(entry), defeated: !entry.defeated }));
+    item('tracker.remove', () => controller.command('remove', identity(entry)));
+    dismissActions();
+    const browser = doc.defaultView, events = new AbortController(), options = { signal: events.signal };
+    const popup = el(doc, 'div', 'gws-tracker-menu directory-context-menu'), menu = el(doc, 'div', 'gw-combat-menu__list');
+    popup.setAttribute('translate', 'no'); menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', nameOf(entry));
+    for (const [key, task, disabled, status] of entries) {
+      const node = el(doc, 'button', `gw-combat-menu-item${key === 'tracker.remove' ? ' gw-combat-menu-item--danger' : ''}`, () => t(key)); node.type = 'button'; node.disabled = disabled;
+      node.setAttribute('role', 'menuitem'); node.dataset.gwsTrackerAction = key; node.addEventListener('click', () => void run(task, status), options); menu.append(node);
     }
-    if (!tokens.length) body.append(el(doc, 'p', '', () => t('tracker.noTokens')));
-    const close = el(doc, 'button', 'gws-button', () => t('common.close')); close.type = 'button'; close.onclick = () => modal.close(); footer.append(close);
+    popup.append(menu); doc.body.append(popup); actionMenu = { node: popup, trigger, events }; trigger.setAttribute('aria-expanded', 'true');
+    const box = popup.getBoundingClientRect(), anchor = trigger.getBoundingClientRect(), margin = 8, below = anchor.bottom + 4;
+    popup.style.left = `${Math.max(margin, Math.min(anchor.right - box.width, browser.innerWidth - box.width - margin))}px`;
+    popup.style.top = `${Math.max(margin, Math.min(below + box.height <= browser.innerHeight - margin ? below : anchor.top - box.height - 4, browser.innerHeight - box.height - margin))}px`;
+    const choices = () => [...menu.querySelectorAll('button:not(:disabled)')]; choices().at(last ? -1 : 0)?.focus({ preventScroll: true });
+    const outside = event => { if (!popup.contains(event.target) && !trigger.contains(event.target)) dismissActions(); };
+    doc.addEventListener('pointerdown', outside, { ...options, capture: true });
+    browser.addEventListener('resize', () => dismissActions(), options);
+    target.querySelector('.gw-combat-list')?.addEventListener('wheel', () => dismissActions(), { ...options, passive: true });
+    doc.addEventListener('keydown', event => {
+      if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); dismissActions(true); return; }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault(); const items = choices(), index = items.indexOf(doc.activeElement);
+      items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus();
+    }, { ...options, capture: true });
+    doc.addEventListener('gravewright:directory-menu', event => { if (event.detail !== popup) dismissActions(); }, options);
+    doc.dispatchEvent(new CustomEvent('gravewright:directory-menu', { detail: popup }));
   }
-  async function actions(entry) {
-    const modal = openModal(api, doc, entry.name, signal, () => t('common.close')), body = el(doc, 'div', 'gws-modal-body'); modal.append(body);
-    attachModal(modal, 'tracker.actions', entry.id);
-    const view = await api.actors.sheet(entry.actor_id, sheetContext(entry));
-    const tracker = controller.snapshot(), draw = modalButton('tracker.bennyCard', async () => { await controller.bennyCard(entry); modal.close(); });
-    draw.dataset.gwsTrackerUnavailable = String(!tracker.state.active || tracker.tracker.phase !== 'ready' || !!tracker.tracker.operation);
-    draw.disabled = busy || draw.dataset.gwsTrackerUnavailable === 'true'; body.append(draw);
-    if (npcBennyTarget(view)) {
-      const retrying = controller.snapshot().tracker.operation?.kind === 'gm-benny-grant';
-      const available = bennyCount(view.data.resources?.bennies) === 0 && bennyCount(controller.snapshot().tracker.gmBennies) > 0;
-      const grant = modalButton('tracker.grantGMBenny', async () => {
-        await controller.spendGMBenny(entry); grant.dataset.gwsCommitted = 'true'; grant.disabled = true; bindTranslation(grant,'textContent',()=>t('tracker.gmBennyGranted'));
-      });
-      grant.disabled = busy || !retrying && !available;
-      grant.dataset.gwsTrackerUnavailable = String(!retrying && !available);
-      body.append(el(doc, 'p', 'gws-field-hint', () => t('tracker.gmBennyHint')), grant);
-    }
-    for (const [key, task] of [['tracker.setTurn', () => controller.command('setTurn', identity(entry))],
-      [view.data.status?.holding ? 'tracker.release' : 'tracker.hold', () => controller.hold(entry, !view.data.status?.holding)],
-      [entry.hidden ? 'tracker.reveal' : 'tracker.hide', () => controller.command('toggle', { ...identity(entry), hidden: !entry.hidden })],
-      [entry.defeated ? 'tracker.restore' : 'tracker.defeat', () => controller.command('toggle', { ...identity(entry), defeated: !entry.defeated })],
-      ['tracker.remove', () => controller.command('remove', identity(entry))]]) {
-      body.append(modalButton(key, async () => { await task(); modal.close(); }));
-    }
-  }
-  function attachModal(modal, action, id) {
-    currentModal = modal; modal.classList.add('gws-tracker-modal');
+
+  // Windows
+  function openWindow(key) {
+    const modal = openModal(api, doc, () => t(key), signal, () => t('common.close')); currentModal = modal; modal.classList.add('gws-tracker-modal');
     modal.addEventListener('gravewright:sheet-flush', event => event.detail?.waitUntil?.(Promise.all([...pending])), { signal });
     modal.addEventListener('close', () => {
       if (currentModal === modal) currentModal = null;
-      queueMicrotask(() => {
-        const scope = id ? [...shell.querySelectorAll('[data-gws-combatant]')].find(row => row.dataset.gwsCombatant === id) : shell;
-        [...(scope?.querySelectorAll('[data-gws-tracker-action]') ?? [])].find(node => node.dataset.gwsTrackerAction === action)?.focus();
-      });
+      queueMicrotask(() => { const node = tools.get(key); if (node?.isConnected && !node.disabled) node.focus({ preventScroll: true }); });
     }, { once: true });
+    const body = el(doc, 'div', 'gws-modal-body'); modal.append(body); return { modal, body };
   }
-  view = await controller.refresh(); render();
-  let synchronizing = false, nativeChanged = false;
-  const needsDeal = () => !view.paused && view.isGM && view.state.active
-    && (view.tracker?.round !== view.state.round || view.tracker?.encounterId !== view.state.encounterId);
-  async function synchronize() {
-    if (disposed || busy || synchronizing) return;
-    synchronizing = true;
-    synchronization = (async () => {
-      try {
-        const readNative = nativeChanged; nativeChanged = false;
-        const current = await (readNative ? controller.refresh() : controller.syncPublic());
-        if (disposed || busy) { nativeChanged ||= readNative; return; }
-        if (JSON.stringify(view) !== JSON.stringify(current)) { view = current; render(); }
-        if (!failure && needsDeal()) void run(controller.dealRound);
-      } catch { nativeChanged = true; /* Retry synchronization after a transient transport failure. */ }
-      finally { synchronizing = false; }
-    })();
-    await synchronization;
+  function modalButton(key, action) {
+    const node = el(doc, 'button', 'gws-button', () => t(key)); node.type = 'button'; node.disabled = busy; node.dataset.gwsTrackerModalButton = '';
+    node.addEventListener('click', () => void run(action), { signal }); return node;
   }
-  const unsubscribe = api.events.on('combat.changed', () => { nativeChanged = true; void synchronize(); });
-  const unsubscribeCards = api.events.on('cards.changed', () => { nativeChanged = true; void synchronize(); });
-  const unsubscribeSettings = system.settings?.subscribe(() => { nativeChanged = true; void synchronize(); });
-  const unsubscribeCompatibility = system.compatibility?.subscribe(() => {if (!disposed && !busy) render();});
-  const unsubscribeLanguage = system.subscribeLanguage?.(() => {refreshTranslations(shell);if(currentModal?.isConnected)refreshTranslations(currentModal);});
-  // Persistent table storage has no change event. Poll only while this surface
-  // is mounted so existing players and other GM clients also receive the pause.
-  const poll = setInterval(() => { if (!doc.hidden) void synchronize(); }, 2000);
-  doc.addEventListener('visibilitychange', () => { if (!doc.hidden) { nativeChanged = true; void synchronize(); } }, { signal });
-  doc.defaultView?.addEventListener('focus', () => { nativeChanged = true; void synchronize(); }, { signal });
-  block.onDispose(() => { disposed = true; clearInterval(poll); unsubscribe(); unsubscribeCards(); unsubscribeSettings?.();
-    unsubscribeCompatibility?.(); unsubscribeLanguage?.(); shell.remove(); });
-  if (needsDeal()) void run(controller.dealRound);
+  function choice(name, control) { const row = el(doc, 'div', 'gws-tracker-choice'); row.append(el(doc, 'span', '', name), control); return row; }
+  /** A deck chosen here belongs to this scene; the others follow the deck of the table. */
+  async function deckSettings() {
+    const fresh = await controller.refresh(), { modal, body } = openWindow('tracker.configureDeck');
+    for (const deck of fresh.decks) {
+      const selected = fresh.tracker.deckConfigured && fresh.tracker.deckId === deck.id;
+      const control = modalButton(selected ? 'settings.selected' : 'tracker.selectDeck', async () => { await controller.selectDeck(deck.id); modal.close(); });
+      if (selected) { control.dataset.gwsTrackerUnavailable = 'true'; control.disabled = true; } body.append(choice(deck.name, control));
+    }
+    if (!fresh.decks.length) body.append(el(doc, 'p', 'gws-empty', () => t('tracker.noDecks')));
+  }
+  async function add() {
+    const tokens = await api.tokens.list({ sceneId: context.sceneId }), { body } = openWindow('tracker.add');
+    for (const token of tokens) {
+      const added = () => { control.dataset.gwsCommitted = 'true'; control.disabled = true; bindTranslation(control, 'textContent', () => t('sheet.added')); };
+      const control = modalButton('common.add', async () => { await controller.command('add', { tokenId: token.id }); added(); });
+      if (view.state.combatants.some(entry => entry.token_id === token.id)) added();
+      body.append(choice(token.name || token.token?.name || (() => t('actorType.npc')), control));
+    }
+    if (!tokens.length) body.append(el(doc, 'p', 'gws-empty', () => t('tracker.noTokens')));
+  }
+
+  // Changes made elsewhere
+  const needsDeal = () => !view.paused && view.isGM && view.state.active && !view.dealt && !!view.deck
+    && (!view.tracker.operation || view.resumable && view.tracker.operation.kind === 'deal');
+  // The deck of the fight was chosen after this screen read the settings: read them again for its artwork.
+  let settingsFor = '';
+  function followDeck() {
+    const { deckId } = view.tracker, settings = system.settings;
+    if (!deckId || deckId === settingsFor || !settings?.refresh || settings.current.deck.instanceId === deckId) return;
+    settingsFor = deckId; void settings.refresh().catch(() => {});
+  }
+  function accept(next) { view = next; checkedAt = Date.now(); render(); watchPending(); followDeck(); if (checkEvery !== wait()) schedule(); if (!failure && !busy && needsDeal()) void run(() => controller.dealRound(), 'deal'); }
+  /** One read at a time. Without an event projection the whole encounter is read again. */
+  function synchronize(full = false) {
+    if (disposed || busy) { dirty = true; return reading; }
+    if (reading) { dirty = true; return reading; }
+    reading = (async () => {
+      const known = !full && (received.state || received.cards) ? controller.project(received) : null; received = {};
+      if (known) { view = known; render(); }
+      const next = await (full ? controller.refresh() : controller.syncPublic());
+      if (!disposed && !busy) accept(next);
+    })().catch(() => { dirty = true; /* The next event or check reads again. */ }).finally(() => {
+      reading = undefined; if (dirty && !busy && !disposed && (received.state || received.cards)) { dirty = false; void synchronize(); }
+    });
+    return reading;
+  }
+  function changed(name, payload) {
+    if (disposed || context.tableId && payload?.tableId && payload.tableId !== context.tableId) return;
+    const scene = payload?.state?.sceneId; if (name === 'state' && scene && scene !== context.sceneId) return;
+    if (payload?.state) received[name] = payload.state;
+    void synchronize(!payload?.state);
+  }
+  // Names, conditions and bars come from the encounter; a burst of changes needs one read.
+  function reread() { clearTimeout(rereadTimer); rereadTimer = setTimeout(() => { if (view?.state.combatants.length) void synchronize(true); }, SETTLE); }
+  const visible = () => !doc.hidden && root.isConnected && root.getClientRects().length > 0;
+  const wait = () => view?.state?.active ? ACTIVE_CHECK : IDLE_CHECK;
+  let checkEvery = 0;
+  function schedule() {
+    clearTimeout(checkTimer); if (disposed) return; checkEvery = wait();
+    checkTimer = setTimeout(async () => { if (!busy && visible()) await synchronize(); schedule(); }, checkEvery);
+  }
+  // Another screen releases its command without an event. Look again only while
+  // that command is shown as running, less often each time.
+  function watchPending() {
+    const running = view?.tracker.operation;
+    if (!running || running.id !== pendingId) { clearTimeout(pendingTimer); pendingTimer = undefined; pendingWait = PENDING_CHECK; pendingId = running?.id; }
+    if (!running || disposed || busy || pendingTimer || view.resumable) return;
+    pendingTimer = setTimeout(() => { pendingTimer = undefined; pendingWait = Math.min(ACTIVE_CHECK, pendingWait * 2); void synchronize(); }, pendingWait);
+  }
+  function returned() { if (!doc.hidden && Date.now() - checkedAt > 5000) void synchronize(true); }
+
+  accept(await controller.refresh());
+  const releases = [api.events.on('combat.changed', payload => changed('state', payload)), api.events.on('cards.changed', payload => changed('cards', payload)),
+    api.events.on('actors.changed', reread), api.events.on('tokens.changed', reread),
+    system.settings?.subscribe(() => { if (!busy && !disposed) accept(controller.snapshot()); }),
+    system.compatibility?.subscribe(() => { if (!disposed && !busy) render(); }),
+    system.subscribeLanguage?.(() => { refreshTranslations(shell); if (currentModal?.isConnected) refreshTranslations(currentModal); dismissActions(); })];
+  doc.addEventListener('visibilitychange', returned, { signal }); doc.defaultView?.addEventListener('focus', returned, { signal });
+  shell.addEventListener('scroll', closeZoom, { capture: true, passive: true, signal });
+  block.onDispose(() => { disposed = true; dismissActions(); closeZoom(); for (const timer of [rereadTimer, checkTimer, pendingTimer]) clearTimeout(timer); for (const release of releases) release?.(); shell.remove(); });
   return controller;
 }

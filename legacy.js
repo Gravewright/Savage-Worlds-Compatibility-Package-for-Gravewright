@@ -15,7 +15,7 @@ export function createLegacyCompatibility(context, options = {}) {
   const controller = new AbortController();
   const listeners = new Set();
   let state = {state:'unknown', active:null, installed:[], isOwner:false, error:null, progress:null, migration:null};
-  let refreshing, operation, journal, journalLoaded = false, disposed = false;
+  let refreshing, operation, journal, journalLoaded = false, disposed = false, checkedAt = 0;
 
   function check() {if (disposed || controller.signal.aborted || context.signal?.aborted) throw fail('cancelled');}
   function publish(changes) {
@@ -94,7 +94,7 @@ export function createLegacyCompatibility(context, options = {}) {
           return {id:LEGACY_PACKAGE_ID, version:row.version, active:row.globalEnabled, revoked:row.revoked === true};
         });
         if (new Set(installed.map(row => row.version)).size !== installed.length) throw fail('legacy-status-invalid');
-        const active = installed.some(row => row.active);
+        const active = installed.some(row => row.active); checkedAt = now();
         return publish({state:active ? 'active' : installed.length ? 'inactive' : 'absent', active, installed,
           isOwner:session?.authenticated === true && session.account?.role === 'owner', error:null, migration});
       } catch (error) {
@@ -105,6 +105,8 @@ export function createLegacyCompatibility(context, options = {}) {
     return refreshing;
   }
   async function assertReady() {
+    // Enabling a server module restarts the server, so a recent answer still holds.
+    if (state.state === 'absent' && now() - checkedAt < 60000) return copy(state);
     let next;
     try {next = await refresh();} catch (error) {
       if (error.code === 'cancelled') throw error;

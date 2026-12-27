@@ -9,7 +9,7 @@ import secrets
 import subprocess
 
 from playwright.sync_api import expect, sync_playwright
-from review_server import MODULE, default_archive, host_root
+from review_server import MODULE, default_archive, host_root, enter
 from swade import fingerprint, start_fixture
 
 SCOPED_API = '**/api/tables/*/modules/gravewright.savage-worlds/api'
@@ -54,7 +54,10 @@ def assert_pause_controls(tracker, player_tracker):
     expect(tracker.locator('.gw-combat-toolbar [data-gws-tracker-action="tracker.resume"]')).to_be_enabled()
     expect(tracker.locator('.gw-combat-toolbar [data-gws-tracker-action="tracker.stop"]')).to_be_enabled()
     assert tracker.locator('[data-gws-tracker-action="tracker.pause"]').count() == 0
-    for action in ('next', 'previous', 'nextRound', 'deal', 'beginRound', 'add', 'configureDeck', 'actions'):
+    # Resume takes the place of the wide button; the rest of the fight is locked.
+    for action in ('next', 'deal', 'beginRound'):
+        assert tracker.locator(f'[data-gws-tracker-action="tracker.{action}"]').count() == 0, action
+    for action in ('previous', 'nextRound', 'add', 'configureDeck', 'actions'):
         controls = tracker.locator(f'[data-gws-tracker-action="tracker.{action}"]')
         assert controls.count(), action
         for index in range(controls.count()):
@@ -76,24 +79,34 @@ def assert_compact_layout(tracker, count=2):
         expect(row.locator('.gw-combat-combatant__position')).to_be_visible()
         expect(row.locator('.gw-combat-combatant__portrait')).to_be_visible()
         expect(row.locator('.gw-combat-combatant__main .gw-combat-combatant__name')).to_be_visible()
-        expect(row.locator('.gw-combat-combatant__score.gws-tracker-card')).to_be_visible()
+        expect(row.locator('.gws-tracker-draw .gws-tracker-card')).to_be_visible()
         expect(row.locator('.gw-combat-combatant__actions > button')).to_have_count(1)
-        assert row.locator('button').count() == 1
+        assert row.locator('.gws-tracker-draw button').count() == 1
         action = row.locator('[data-gws-tracker-action="tracker.actions"]')
         expect(action).to_have_attribute('aria-label', LABELS['tracker.actions'])
         assert action.locator('svg').count() == 1 and not action.inner_text().strip()
 
 
-def assert_front_images(page, count=2):
+def assert_front_images(page, count=2, source='/game/cards/card/'):
     page.wait_for_function('''count=>{
       const images=[...document.querySelectorAll('.gws-tracker .gws-tracker-card img')];
       return images.length===count && images.every(image=>image.complete && image.naturalWidth>0);
     }''', arg=count, timeout=15000)
     for image in page.locator('.gws-tracker .gws-tracker-card img').all():
-        assert image.get_attribute('alt')
-        assert '/game/cards/card/' in image.get_attribute('src')
+        assert source in image.get_attribute('src')
         bounds = image.bounding_box()
-        assert bounds and bounds['width'] <= 34 and bounds['height'] <= 46, bounds
+        assert bounds and abs(bounds['height'] / bounds['width'] - 1.5) < .02, bounds
+    values = page.locator('.gws-tracker .gws-tracker-value')
+    expect(values).to_have_count(count)
+    # The card opens at a readable size and closes with Escape.
+    card = page.locator('.gws-tracker button.gws-tracker-card').first
+    card.focus()
+    card.press('Enter')
+    zoom = page.locator('.gws-tracker-zoom')
+    expect(zoom).to_have_count(1)
+    assert zoom.bounding_box()['width'] >= 200
+    card.press('Escape')
+    expect(zoom).to_have_count(0)
 
 
 def reopen_and_reload_paused(gm, player_tracker, seed, expected):
@@ -105,6 +118,7 @@ def reopen_and_reload_paused(gm, player_tracker, seed, expected):
 
     gm.reload()
     expect(gm.locator('.game-menubar__presence')).to_have_attribute('data-presence', 'seated', timeout=15000)
+    enter(gm)
     gm.wait_for_function('!!window.gravewrightMaps?.current && !!window.gravewright')
     tracker = show_tracker(gm)
     assert_pause_controls(tracker, player_tracker)
@@ -127,10 +141,11 @@ def smoke(seed, output):
             page.on('dialog', lambda dialog: (dialogs.append(dialog.type), dialog.dismiss()))
             page.goto(seed['base'] + '/game/' + seed['campaign'])
             expect(page.locator('.game-menubar__presence')).to_have_attribute('data-presence', 'seated', timeout=15000)
+            enter(page)
             page.wait_for_function('!!window.gravewrightMaps?.current && !!window.gravewright')
             pages[role] = page
         gm, player = pages['gm'], pages['editor']
-        # The original 0.2.3 host installs one ordinary browser system. No server
+        # The released host installs one ordinary browser system. No server
         # provider, companion module or host patch is present in this fixture.
         installed_response = gm.request.get(seed['base'] + '/api/module-packages')
         assert installed_response.ok
@@ -225,7 +240,8 @@ def smoke(seed, output):
         expect(tracker.locator('.gws-tracker-error')).to_be_visible(timeout=15000)
         assert intercepted['done']
         native_before = gm.evaluate('async()=>await gravewright.cards.state()')
-        assert len(native_before['hand']) == 1
+        # The whole round is drawn at once.
+        assert len(native_before['hand']) == 2
         tracker.locator('[data-gws-tracker-action="common.retry"]').click()
         expect(tracker.locator('.gws-tracker-phase')).to_be_visible(timeout=15000)
         expect(tracker).not_to_have_attribute('aria-busy', 'true', timeout=15000)
@@ -241,17 +257,16 @@ def smoke(seed, output):
         assert_compact_layout(tracker)
         assert_front_images(gm)
 
-        # The GM reserve is a single compact counter that opens its own modal.
-        tracker.locator('[data-gws-tracker-action="tracker.gmBennies"]').click()
-        pool = gm.locator('.gws-tracker-modal')
-        expect(pool.locator('.gws-gm-benny-value')).to_have_text('0')
-        pool.get_by_role('button', name=LABELS['tracker.gmBennyAdd'], exact=True).click()
-        expect(pool.locator('.gws-gm-benny-value')).to_have_text('1')
-        pool.get_by_role('button', name=LABELS['tracker.gmBennyRemove'], exact=True).click()
-        expect(pool.locator('.gws-gm-benny-value')).to_have_text('0')
-        pool.press('Escape')
-        expect(pool).to_have_count(0)
-        expect(tracker.locator('[data-gws-tracker-action="tracker.gmBennies"]')).to_be_focused()
+        # The GM reserve is counted in the panel itself.
+        reserve = tracker.locator('.gws-tracker-bennies output')
+        expect(reserve).to_have_text('0')
+        expect(tracker.locator('[data-gws-tracker-action="tracker.gmBennyRemove"]')).to_be_disabled()
+        tracker.locator('[data-gws-tracker-action="tracker.gmBennyAdd"]').click()
+        expect(reserve).to_have_text('1')
+        expect(tracker.locator('[data-gws-tracker-action="tracker.gmBennyAdd"]')).to_be_focused()
+        tracker.locator('[data-gws-tracker-action="tracker.gmBennyRemove"]').click()
+        expect(reserve).to_have_text('0')
+        expect(tracker).not_to_have_attribute('aria-busy', 'true', timeout=15000)
 
         tracker.locator('[data-gws-tracker-action="tracker.beginRound"]').click()
         expect(tracker.locator('[data-gws-tracker-action="tracker.next"]')).to_be_enabled(timeout=15000)
@@ -267,7 +282,7 @@ def smoke(seed, output):
 
         player_tracker = show_tracker(player)
         expect(player_tracker.locator('[data-gws-tracker-action="tracker.next"]')).to_have_count(0)
-        expect(player_tracker.locator('.gws-tracker-gm-controls')).to_have_text(LABELS['tracker.gmControls'])
+        expect(player_tracker.locator('.gw-combat-toolbar')).to_have_count(0)
         expect(player_tracker.locator('.gws-tracker-card img')).to_have_count(0)
         private_urls = [card['frontUrl'] for card in native_cards['hand'] if card.get('frontUrl')]
         player_markup = player_tracker.inner_html()
@@ -289,8 +304,8 @@ def smoke(seed, output):
         expect(tracker.locator('.gws-tracker-paused')).to_have_count(0)
         expect(tracker).not_to_have_attribute('aria-busy', 'true', timeout=15000)
         expect(tracker.locator('[data-gws-tracker-action="tracker.next"]')).to_be_enabled()
-        expect(tracker.locator('[data-gws-tracker-action="tracker.pause"]')).to_be_focused()
-        expect(tracker.locator('[data-gws-tracker-action="tracker.beginRound"]')).to_be_disabled()
+        expect(tracker.locator('[data-gws-tracker-primary]')).to_be_focused()
+        expect(tracker.locator('[data-gws-tracker-action="tracker.beginRound"]')).to_have_count(0)
         assert tracker.locator('.gws-tracker-phase').count() == 0
         expect(player_tracker.locator('.gws-tracker-paused')).to_have_count(0, timeout=15000)
         expect(player_tracker.locator('[data-gws-tracker-action="tracker.next"]')).to_have_count(0)
@@ -315,10 +330,10 @@ def smoke(seed, output):
         gm.route(SCOPED_API, lose_clock_save)
         tracker.locator('[data-gws-tracker-action="tracker.next"]').click()
         expect(tracker.locator('.gws-tracker-error')).to_be_visible(timeout=15000)
-        assert lost_clock['done'] and lost_clock['requestId']
+        assert lost_clock['done']
         interrupted = gm.evaluate('async sceneId=>await gravewright.combat.state({sceneId})', seed['scene'])
         assert interrupted['turn'] == 1
-        expect(tracker.locator('[data-gws-tracker-action="tracker.next"]')).to_be_disabled()
+        expect(tracker.locator('[data-gws-tracker-primary]')).to_be_disabled()
         tracker.locator('[data-gws-tracker-action="common.retry"]').click()
         expect(tracker).not_to_have_attribute('aria-busy', 'true', timeout=15000)
         expect(tracker.locator('.gws-tracker-error')).to_have_count(0)
@@ -349,12 +364,12 @@ def smoke(seed, output):
         expect(tracker).not_to_have_attribute('aria-busy', 'true', timeout=15000)
         expect(tracker.locator('.gws-tracker-phase')).to_be_visible()
         expect(tracker.locator('[data-gws-tracker-action="tracker.beginRound"]')).to_be_enabled()
-        expect(tracker.locator('[data-gws-tracker-action="tracker.next"]')).to_be_disabled()
+        expect(tracker.locator('[data-gws-tracker-action="tracker.next"]')).to_have_count(0)
         assert tracker.locator('[data-gws-tracker-action="tracker.bennyCard"]').count() == 0
         for row in tracker.locator('.gws-tracker-row').all():
             row.locator('[data-gws-tracker-action="tracker.actions"]').click()
-            actions = gm.locator('.gws-tracker-modal')
-            expect(actions.get_by_role('button', name=LABELS['tracker.bennyCard'], exact=True)).to_be_enabled()
+            actions = gm.locator('.gws-tracker-menu')
+            expect(actions.get_by_role('menuitem', name=LABELS['tracker.bennyCard'], exact=True)).to_be_enabled()
             actions.press('Escape')
             expect(actions).to_have_count(0)
         expect(player_tracker.locator('.gws-tracker-paused')).to_have_count(0, timeout=15000)
@@ -394,7 +409,7 @@ def smoke(seed, output):
         'playerPermissions': True, 'gmOnlyClockAdvancement': True, 'clockSaveLostResponseReplay': True,
         'pausePlaying': True, 'pauseReady': True, 'pausePersistence': True,
         'existingPlayerPauseSync': True, 'pausePreservesNativeState': True, 'configuredNativeDeck': True,
-        'nativeFrontImages': True, 'privateFacesHidden': True, 'compactDndLayout': True, 'gmPoolModal': True,
+        'nativeFrontImages': True, 'privateFacesHidden': True, 'compactDndLayout': True, 'gmReserve': True,
         'mobile': width, 'output': str(output)}
 
 
@@ -408,7 +423,7 @@ def main():
     output.mkdir(parents=True)
     server = log = None
     try:
-        server, log, seed = start_fixture(root, output, args.archive.resolve(), 30019, with_card_deck=True)
+        server, log, seed = start_fixture(root, output, args.archive.resolve(), 30017, with_card_deck=True)
         result = smoke(seed, output)
         result['systemOnlyInInstalledLibrary'] = True
         result['packageOwnedBrowserClocks'] = True

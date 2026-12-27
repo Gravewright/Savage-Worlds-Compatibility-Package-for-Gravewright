@@ -1,4 +1,4 @@
-"""Explicit legacy migration choices through the real 0.2.3 native modal SDK.
+"""Explicit legacy migration choices through the native modal SDK.
 
 All management responses are synthetic. No running VTT or real data is accessed.
 """
@@ -22,7 +22,7 @@ def main():
     args = parser.parse_args()
     host = args.host_root.resolve()
     modules = host / 'gravewright/modules/static/gravewright_modules'
-    assert modules.is_dir(), 'Use --host-root to select a Gravewright 0.2.3 checkout.'
+    assert modules.is_dir(), 'Use --host-root to select a Gravewright checkout.'
     args.output.mkdir(parents=True, exist_ok=True)
 
     class Handler(SimpleHTTPRequestHandler):

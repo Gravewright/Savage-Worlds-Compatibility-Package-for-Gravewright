@@ -58,7 +58,7 @@ def main():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(f"http://127.0.0.1:{server.server_port}/")
             page.evaluate(r"""async () => {
-              const {openCustomization}=await import('/customize.js');
+              const {openCustomization,openFirstSetup}=await import('/customize.js');
               const {createSettingsManager,normalizeSettings,SETTINGS_KEY}=await import('/settings.js');
               const {mountModal}=await import('/static/gravewright_table/modal.js');
               const catalogs=Object.fromEntries(await Promise.all(['en','pt-BR','es'].map(async locale=>[locale,await fetch('/locales/'+locale+'.json').then(response=>response.json())])));
@@ -85,14 +85,12 @@ def main():
               async function remote(label){const current=rows.get(SETTINGS_KEY);rows.set(SETTINGS_KEY,{value:{...normalizeSettings(current?.value),currency:{enabled:true,label}},revision:(current?.revision??0)+1});await system.settings.refresh();}
               function language(locale){words=catalogs[locale];for(const callback of [...languageListeners])callback();}
               function compatibility(state){system.compatibility={current:{state,active:state==='absent'?false:null,installed:[],isOwner:true},subscribe:()=>()=>{},async refresh(){if(state==='unknown')throw Object.assign(Error('unavailable'),{code:'legacy-status-unavailable'});return this.current;}};}
-              await setup();window.harness={open,setup,idle,remote,language,compatibility,counts,words,rows,settings:()=>system.settings,key:SETTINGS_KEY};await open();
+              await setup();window.harness={open,first:()=>{openFirstSetup(context,system);},setup,idle,remote,language,compatibility,counts,words,rows,settings:()=>system.settings,key:SETTINGS_KEY};await open();
             }""")
             page.wait_for_function("[...document.querySelectorAll('.gws-deck-cover')].every(image=>image.naturalWidth>0)")
             assert page.locator(".gws-deck-option").count() == 3
             words = page.evaluate("harness.words")
             # Locale notifications update labels without discarding the settings draft.
-            page.get_by_role("tab", name=words["settings.tableRules"], exact=True).click()
-            page.evaluate("harness.idle()")
             page.locator("[data-gws-currency-label]").fill("Vigor")
             page.evaluate("window.currencyInput=document.querySelector('[data-gws-currency-label]');currencyInput.focus();currencyInput.setSelectionRange(1,3)")
             saves_before=page.evaluate("harness.counts.saves")
@@ -105,8 +103,6 @@ def main():
                 expected=page.evaluate("async locale=>(await fetch('/locales/'+locale+'.json').then(r=>r.json()))['settings.currencyName']",locale)
                 assert page.locator("[data-gws-currency-label]").get_attribute('aria-label')==expected
                 assert page.evaluate("harness.counts.saves")==saves_before
-            page.get_by_role("tab", name=words["settings.decks"], exact=True).click()
-            page.evaluate("harness.idle()")
             page.get_by_role("button", name=words["settings.preview"], exact=True).first.click()
             page.wait_for_selector(".gws-deck-preview .gws-card-preview")
             assert page.locator(".gws-deck-preview .gws-card-preview").count() == 54
@@ -118,36 +114,33 @@ def main():
             assert page.evaluate("document.querySelector('.gws-customization').contains(document.activeElement)")
             page.keyboard.press("Tab")
             assert page.locator(".gws-customization .gws-modal-close").evaluate("element=>element===document.activeElement")
-            page.get_by_role("tab", name=words["settings.tableRules"], exact=True).click()
-            page.evaluate("harness.idle()")
-            currency = page.locator("[data-gws-currency-label]")
-            currency.fill("Credits")
+            # Deck, currency and rules are one draft and one save.
+            page.locator("[data-gws-currency-label]").fill("Credits")
             page.locator("[data-gws-rule=jokersWild]").uncheck()
+            page.locator("[data-gws-deck]").select_option("existing")
+            assert page.locator("[data-gws-deck-theme]:checked").count() == 0
             assert page.evaluate("harness.settings().current.currency.label") == ""
-            page.get_by_role("tab", name=words["settings.decks"], exact=True).click()
-            page.evaluate("harness.idle()")
-            page.locator(".gws-settings-group select").select_option("existing")
-            page.get_by_role("button", name=words["settings.useDeck"], exact=True).click()
-            page.evaluate("harness.idle()")
-            page.get_by_role("tab", name=words["settings.tableRules"], exact=True).click()
-            page.evaluate("harness.idle()")
+            page.get_by_role("tab", name=words["permission.about"], exact=True).click()
+            page.get_by_role("tab", name=words["settings.table"], exact=True).click()
             assert page.locator("[data-gws-currency-label]").input_value() == "Credits"
+            assert page.locator("[data-gws-deck]").input_value() == "existing"
             assert not page.locator("[data-gws-rule=jokersWild]").is_checked()
             page.locator("[data-gws-save]").click()
             page.evaluate("harness.idle()")
+            assert page.evaluate("harness.counts.saves") == saves_before + 1
             assert page.evaluate("harness.settings().current.deck.instanceId") == "existing"
             assert page.evaluate("harness.settings().current.currency.label") == "Credits"
+            assert page.evaluate("harness.settings().current.rules.jokersWild") is False
+            assert page.locator("[data-gws-save]").is_disabled()
             currency = page.locator("[data-gws-currency-label]")
             currency.fill("Draft value")
             currency.evaluate("element=>element.setSelectionRange(2,5)")
             page.evaluate("harness.remote('Remote value')")
             assert currency.input_value() == "Draft value"
             assert currency.evaluate("element=>[element.selectionStart,element.selectionEnd]") == [2, 5]
-            page.locator("[data-gws-save]").click()
-            page.evaluate("harness.idle()")
             assert page.locator(".gws-customize-notice").inner_text() == words["settings.conflict"]
-            assert page.locator("[data-gws-currency-label]").input_value() == "Draft value"
-            page.get_by_role("button", name=words["settings.reload"], exact=True).click()
+            assert page.locator("[data-gws-save]").is_disabled()
+            page.locator("[data-gws-reload]").click()
             page.evaluate("harness.idle()")
             assert page.locator("[data-gws-currency-label]").input_value() == "Remote value"
             page.keyboard.press("Escape")
@@ -155,16 +148,40 @@ def main():
             assert page.evaluate("document.activeElement.id") == "opener"
             page.evaluate("harness.setup(false)")
             page.evaluate("harness.open()")
-            assert page.locator("[data-gws-deck-theme]:enabled").count() == 0
-            page.get_by_role("tab", name=words["settings.tableRules"], exact=True).click()
-            page.evaluate("harness.idle()")
-            assert page.locator(".gws-customization input:enabled").count() == 0
+            assert page.locator("[data-gws-deck-theme]").count() == 3
+            assert page.locator(".gws-customization :is(input,select):enabled").count() == 0
             assert page.locator("[data-gws-save]").count() == 0
             page.set_viewport_size({"width": 390, "height": 844})
             assert page.evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth")
             assert page.locator(".gws-customization").evaluate("element=>element.scrollWidth<=element.clientWidth")
             page.keyboard.press("Escape")
             page.wait_for_selector(".gws-customization", state="detached")
+            # The first configuration waits for the entry window, opens once for
+            # the GM only, and stops opening after it has been completed.
+            page.evaluate("harness.rows.clear();harness.setup(false)")
+            page.evaluate("harness.first()")
+            page.wait_for_timeout(400)
+            assert page.locator(".gws-customization").count() == 0
+            page.evaluate("harness.setup(true)")
+            page.evaluate("""()=>{const entry=document.createElement('div');entry.className='entry-preferences-modal';document.body.append(entry);const ready=document.createElement('i');ready.dataset.onboardingReady='true';document.body.append(ready);harness.first();}""")
+            page.wait_for_timeout(600)
+            assert page.locator(".gws-customization").count() == 0
+            page.evaluate("document.querySelector('.entry-preferences-modal').remove()")
+            page.wait_for_selector(".gws-customization[data-gws-setup=true] [data-gws-save]:enabled")
+            assert page.locator("[data-gws-settings-tab]").count() == 0
+            assert page.locator("[data-gws-deck-theme]:checked").get_attribute("data-gws-deck-theme") == "gravewright"
+            assert page.locator("[data-gws-save]").evaluate("element=>element===document.activeElement")
+            assert page.locator(".gws-customization").evaluate("element=>element.scrollWidth<=element.clientWidth")
+            uploads = page.evaluate("harness.counts.uploads")
+            page.locator("[data-gws-deck-theme=adventure]").check()
+            page.locator("[data-gws-save]").click()
+            page.wait_for_selector(".gws-customization", state="detached")
+            assert page.evaluate("harness.counts.uploads") == uploads + 55
+            assert page.evaluate("harness.settings().current.deck") == {"instanceId": "imported", "themeId": "adventure", "name": words["settings.deck.adventure.title"]}
+            page.evaluate("harness.first()")
+            page.wait_for_timeout(400)
+            assert page.locator(".gws-customization").count() == 0
+            page.set_viewport_size({"width": 1280, "height": 900})
             # Fresh installations have no migration control. A failed status
             # read still permits opening the native recovery modal.
             page.evaluate("harness.setup(true)")
@@ -187,7 +204,7 @@ def main():
             assert page.locator("dialog").count() == 0
             assert not errors, errors
             print({"themes": 3, "previewFaces": 54, "draftPreserved": True, "CASConflict": True,
-                   "focusedSelectionPreserved": True, "escapeRestoresFocus": True, "readonly": True,
+                   "focusedSelectionPreserved": True, "firstSetup": True, "escapeRestoresFocus": True, "readonly": True,
                    "mobileNoOverflow": True, "liveLocaleDraftPreservation": True, "freshInstallNoMigration": True,
                    "unavailableLegacyRecovery": True, "noDialogTag": True, "pageErrors": errors})
             browser.close()

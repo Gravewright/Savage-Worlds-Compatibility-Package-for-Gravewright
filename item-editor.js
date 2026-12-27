@@ -1,6 +1,7 @@
-import {ITEM_TYPES, canonicalItemType, normalizeItemSheet} from './model.js';
-import {DOCUMENT_NAME_MAX, openModal, bindTranslation, refreshTranslations} from './ui.js';
+import {ITEM_TYPES, createItemSheet, canonicalItemType, normalizeItemSheet} from './model.js';
+import {DOCUMENT_NAME_MAX, icon, openModal, bindTranslation, refreshTranslations} from './ui.js';
 import {itemRulesEditor} from './item-rules-editor.js';
+import {paragraphs,signed,weaponRange} from './sheet-data.js';
 
 const canonicalType = canonicalItemType;
 const element = (doc, tag, className = '', text) => {
@@ -108,13 +109,11 @@ const groups = {
 const numericFields = new Set(['quantity', 'weight', 'cost', 'armorPiercing', 'rateOfFire', 'shots', 'protection', 'uses', 'maxUses', 'modifier', 'size', 'pace', 'powerPoints','powerPointsMax','parryBonus','reach','reload','capacity','cover','ballisticProtection','additionalCost','limitations','durationRounds','targetCount','handling','topSpeed','toughness','crew','passengers','cargo','fuel','fuelMax','wounds','woundsMax','minStrengthModifier']);
 const booleanFields = new Set(['equipped', 'active','heavy','maintainable','carried']);
 const longFields = new Set(['description', 'notes', 'properties', 'requirements', 'trapping']);
-const factFields = {
-  weapon: ['damage', 'range', 'armorPiercing', 'weight'], armor: ['protection', 'coverage', 'weight', 'cost'],
-  equipment: ['quantity', 'weight', 'cost'], consumable: ['quantity', 'uses', 'maxUses'],
-  skill: ['attribute', 'die', 'modifier'], edge: ['rank'], hindrance: ['severity'], ancestry: ['size', 'pace'],
-  'racial-feature': ['ancestry'], power: ['powerPoints', 'range', 'duration'], effect: ['category', 'duration'],
-  vehicle:['handling','topSpeed','toughness','crew'], 'arcane-device':['powerPoints','powerPointsMax','weight'],
-};
+const ATTRIBUTE_IDS = ['agility', 'smarts', 'spirit', 'strength', 'vigor'];
+// Read together with another field, or only meaningful while editing.
+const hiddenFacts = new Set(['weightUnit', 'carried', 'active', 'maintainable', 'durationRounds', 'minStrengthModifier', 'maxUses', 'capacity', 'powerPointsMax', 'fuelMax', 'woundsMax']);
+const maximums = {uses: 'maxUses', shots: 'capacity', powerPoints: 'powerPointsMax', fuel: 'fuelMax', wounds: 'woundsMax'};
+const signedFields = new Set(['modifier', 'parryBonus', 'handling', 'size']);
 let tabSequence = 0;
 
 /** Only safe, persistent image addresses are loaded into a preview. */
@@ -128,19 +127,33 @@ export function itemImageUrl(value, base = 'https://gravewright.invalid/') {
   } catch { return ''; }
 }
 
+// One drawing for each kind of item, on the same grid as the sheet icons.
+const EMBLEMS = {
+  weapon: ['M4 20l4-4M5 14l5 5M8 16 19 4l2-1-1 2L8 16Z', 'M20 20l-4-4M19 14l-5 5M16 16 5 4 3 3l1 2 12 11Z'],
+  armor: ['M12 2.500 20 5.500v6c0 4.500-4 8-8 10-4-2-8-5.500-8-10v-6Z', 'M12 6v11.500M7.500 10h9'],
+  equipment: ['M5 9h14v12H5Z', 'M9 9V6a3 3 0 0 1 6 0v3', 'M5 14h5m4 0h5', 'M10 12.500h4v3.500h-4Z'],
+  consumable: ['M9.500 3h5M10.500 3v5.500L5.500 18a2 2 0 0 0 1.800 3h9.400a2 2 0 0 0 1.800-3l-5-9.500V3', 'M8 14.500h8'],
+  skill: ['m12 1 10 11-10 11L2 12Z M2 12h20M12 1v22'],
+  edge: ['m12 2.500 2.900 6.200 6.600.8-4.900 4.600 1.300 6.700L12 17.500l-5.900 3.300 1.300-6.700-4.900-4.600 6.600-.8Z'],
+  hindrance: ['M8 9.500V7a4 4 0 0 1 8 0v2.500', 'M5 9.500h14l1.500 11h-17Z', 'M12 13.500v3'],
+  ancestry: ['M12 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z', 'M4 21c.5-5 3.500-7.500 8-7.500s7.500 2.500 8 7.500Z'],
+  'racial-feature': ['M12 21C5 19 4 12 5 4c8 0 14 3 14 10 0 4-3 7-7 7Z', 'M8 8c3 3 5 7 5.500 12M10 11h4M11.500 14.500h4'],
+  power: ['m12 2 2.500 7.500L22 12l-7.500 2.500L12 22l-2.500-7.500L2 12l7.500-2.500Z', 'M19 3v3M17.500 4.500h3M5 18v3M3.500 19.500h3'],
+  effect: ['M6 3h12M6 21h12M7.500 3c0 5 4.500 6 4.500 9s-4.500 4-4.500 9M16.500 3c0 5-4.500 6-4.500 9s4.500 4 4.500 9', 'M9.500 18.500h5'],
+  vehicle: ['M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Z', 'M12 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4Z', 'M12 3v7m0 4v7M3 12h7m4 0h7M5.600 5.600l5 5m2.800 2.800 5 5m0-12.800-5 5m-2.800 2.800-5 5'],
+  'arcane-device': ['M12 9a6 6 0 1 1 0 12 6 6 0 0 1 0-12Z', 'm8.500 5 1.500-3h4l1.500 3L12 9Z', 'M8.500 5h7'],
+};
+
 function emblem(doc, type) {
   const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 48 48');
+  svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-width', '1.25');
+  svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
-  const paths = type === 'armor' ? ['M24 5 40 11v12c0 9-8 16-16 20C16 39 8 32 8 23V11Z']
-    : type === 'weapon' ? ['m10 38 7-7m-6-6 12 12M18 30 37 8l3 1-1 4-21 20', 'm34 36-7-7m-6 6 12-12M28 30 9 8l-3 1 1 4 21 20']
-    : type === 'power' || type === 'effect' ? ['m24 5 5 13 14 6-14 5-5 14-5-14-14-5 14-6Z']
-    : type === 'equipment' || type === 'consumable' ? ['M12 17h24v24H12Z', 'M18 17V9h12v8', 'M12 26h24', 'M20 24v5h8v-5']
-    : ['M9 9h30v30H9Z', 'M17 17h1m12 0h1M23 24h2M17 31h1m12 0h1'];
+  const paths = EMBLEMS[type] || EMBLEMS.edge;
   for (const d of paths) {
     const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', d); svg.append(path);
@@ -155,7 +168,8 @@ export function itemEditor(env) {
   const name = () => typeof env.name === 'function' ? env.name() : env.name || '';
   const canEdit = () => typeof env.canEdit === 'function' ? env.canEdit() : env.canEdit === true;
   if (!groups[type]) throw new Error(t('item.unsupported'));
-  const root = element(doc, 'section', 'gws-item-editor'); root.dataset.itemType = type;
+  const root = element(doc, 'section', 'gws-item-editor'), state = env.state || {}; root.dataset.itemType = type;
+  let editing = canEdit() && (state.mode || env.mode) !== 'read';
   const localNotice = element(doc, 'p', 'gws-item-notice'); localNotice.setAttribute('role', 'alert'); localNotice.hidden = true;
   const controls = new Map(), validations = new Map(), touched = new Set(), counters = [];
   function showError(error) {
@@ -196,7 +210,7 @@ export function itemEditor(env) {
     let first;
     for (const [path, {control}] of controls) if ((!onlyTouched || touched.has(path)) && !validateField(path) && !first) first = control;
     if (first && focus) {
-      const panel = first.closest('[role=tabpanel]'); if (panel) activate([...panels].find(([, node]) => node === panel)[0]);
+      if (!editing) setEditing(true);
       first.focus();
     }
     if (!first && canEdit() && touched.has('img')) {
@@ -231,12 +245,12 @@ export function itemEditor(env) {
     if (isBoolean) control.checked = !!value;
     else control.value = String(value);
     if (path === 'core.name') { control.maxLength = DOCUMENT_NAME_MAX; bindTranslation(control, 'placeholder', () => t('item.untitled')); }
+    if (path === 'description') control.rows = 6;
     if (isSelect || isBoolean) control.disabled = !canEdit(); else control.readOnly = !canEdit();
     const error = element(doc, 'small', 'gws-field-error'); error.id = `gws-item-error-${++tabSequence}`; error.hidden = true;
     controls.set(path, {control, error}); control.setAttribute('aria-describedby', error.id);
     if (['description', 'notes'].includes(path)) {
-      bindTranslation(control, 'placeholder', () => t(path === 'description' ? 'item.descriptionPlaceholder' : 'item.notesPlaceholder'));
-      const counter = element(doc, 'small', 'gws-character-count'); counter.id = `gws-item-counter-${++tabSequence}`; counter.hidden = !canEdit();
+      const counter = element(doc, 'small', 'gws-character-count'); counter.id = `gws-item-counter-${++tabSequence}`; counter.hidden = true;
       controls.get(path).counter = counter; counters.push({control, counter});
       control.setAttribute('aria-describedby', `${error.id} ${counter.id}`);
     }
@@ -272,105 +286,105 @@ export function itemEditor(env) {
     image.hidden = true; placeholder.hidden = false; portrait.dataset.imageState = 'error';
     bindTranslation(portrait, 'aria-label', () => t('item.imageUnavailable')); bindTranslation(imageState, 'textContent', () => t('item.imageUnavailable')); imageState.hidden = false;
   }, optionsFor(signal));
-  const identity = element(doc, 'div', 'gws-item-identity'), title = field('core.name'); title.classList.add('gws-item-name');
-  const readonlyHint = element(doc, 'p', 'gws-item-readonly', () => t('item.readOnlyHelp')); readonlyHint.hidden = canEdit();
-  identity.append(element(doc, 'span', 'gws-item-kind', caption), title, readonlyHint); hero.append(portrait, identity); root.append(localNotice, hero);
-  const facts = element(doc, 'dl', 'gws-item-facts'), outputs = [];
-  for (const path of factFields[type] || []) {
-    const fact = element(doc, 'div'), output = element(doc, 'dd');
-    fact.append(element(doc, 'dt', '', () => t(`item.field.${path}`)), output); facts.append(fact); outputs.push({path, output});
+  const identity = element(doc, 'div', 'gws-item-identity'), title = field('core.name'), heading = element(doc, 'h2', 'gws-item-title'); title.classList.add('gws-item-name');
+  identity.append(...(env.embedded ? [] : [element(doc, 'span', 'gws-item-kind', caption)]), heading, title);
+  const mode = element(doc, 'button', 'gws-head-button'); mode.type = 'button'; mode.dataset.gwsItemEdit = ''; mode.append(icon(doc, 'edit'));
+  bindTranslation(mode, 'aria-label', () => t('sheet.editMode')); bindTranslation(mode, 'title', () => t('sheet.editMode'));
+  hero.append(portrait, identity, mode); root.append(localNotice, hero);
+
+  const reader = element(doc, 'div', 'gws-item-reading'), form = element(doc, 'div', 'gws-item-fields'); root.append(reader, form);
+  function setEditing(value) {
+    editing = value && canEdit(); state.mode = editing ? 'edit' : 'read'; root.dataset.mode = state.mode;
+    reader.hidden = editing; form.hidden = !editing; title.hidden = !editing; heading.hidden = editing;
+    mode.hidden = !canEdit() || env.toggle === false; mode.setAttribute('aria-pressed', String(editing));
+    if (!editing) drawReader();
   }
-  root.append(facts);
-  const nav = element(doc, 'nav', 'gws-item-tabs'), body = element(doc, 'div', 'gws-item-body');
-  nav.setAttribute('role', 'tablist'); bindTranslation(nav, 'aria-label', () => t('item.sections'));
-  const state = env.state || {}, panels = new Map(), tabs = new Map();
-  let active = state.tab === 'details' ? 'details' : 'description', switching = false;
-  function activate(id) {
-    active = state.tab = id;
-    for (const [key, panel] of panels) {
-      panel.hidden = key !== id; tabs.get(key).setAttribute('aria-selected', String(key === id)); tabs.get(key).tabIndex = key === id ? 0 : -1;
-    }
-  }
-  async function switchTab(id, focus = false) {
-    if (id === active || switching) return;
-    switching = true;
-    try {
-      if (!validate({onlyTouched: true})) return;
-      nav.setAttribute('aria-busy', 'true');
-      await env.beforeTabChange?.();
-      if (signal?.aborted) return;
-      activate(id); if (focus) tabs.get(id).focus();
-    } catch (error) { showError(error); env.onError?.(error); }
-    finally { switching = false; nav.removeAttribute('aria-busy'); }
-  }
-  for (const id of ['description', 'details']) {
-    const tab = element(doc, 'button', 'gws-button', () => t(`item.${id}`)), panel = element(doc, 'section', 'gws-item-panel');
-    tab.type = 'button'; tab.dataset.gwsItemTab = id; tab.id = `gws-item-tab-${++tabSequence}`;
-    panel.id = `${tab.id}-panel`; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', panel.id);
-    panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', tab.id);
-    panel.tabIndex = 0;
-    tab.addEventListener('click', () => { void switchTab(id); }, optionsFor(signal));
-    tabs.set(id, tab); panels.set(id, panel); nav.append(tab); body.append(panel);
-  }
-  nav.addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const id = event.key === 'Home' ? 'description' : event.key === 'End' ? 'details' : active === 'description' ? 'details' : 'description';
-    void switchTab(id, true);
+  mode.addEventListener('click', () => {
+    if (editing && !validate({onlyTouched: true})) return;
+    setEditing(!editing); if (editing) controls.get('core.name').control.focus({preventScroll: true});
   }, optionsFor(signal));
-  root.append(nav, body);
-  const descriptionGrid = element(doc, 'div', 'gws-item-description-grid'), narrative = element(doc, 'div', 'gws-item-narrative');
-  const aside = element(doc, 'aside', 'gws-item-aside'), reading = element(doc, 'dl', 'gws-item-reading-facts');
-  const prose = element(doc, 'div', 'gws-item-reading'), proseOutputs = [];
-  for (const path of ['description', 'notes']) {
-    narrative.append(field(path));
-    const section = element(doc, 'section'), output = element(doc, 'div', 'gws-item-prose');
-    section.append(element(doc, 'h3', '', () => t(`item.field.${path}`)), output); prose.append(section); proseOutputs.push({path, output});
-  }
-  aside.append(reading);
-  const modebar = element(doc, 'div', 'gws-item-modebar'), mode = element(doc, 'button', 'gws-button'); mode.type = 'button'; mode.hidden = !canEdit();
-  let readingMode = !canEdit() || state.reading === true;
-  function setReading(value) {
-    readingMode = state.reading = value; narrative.hidden = value; prose.hidden = !value;
-    bindTranslation(mode, 'textContent', () => t(value ? 'item.editText' : 'item.preview')); mode.setAttribute('aria-pressed', String(value));
-  }
-  mode.addEventListener('click', () => { if (readingMode || validate({onlyTouched: true})) setReading(!readingMode); }, optionsFor(signal)); modebar.append(mode);
-  descriptionGrid.append(narrative, prose, aside); panels.get('description').append(modebar, descriptionGrid); setReading(readingMode);
-  const detailGrid = element(doc, 'div', 'gws-item-detail-grid'); panels.get('details').append(detailGrid);
+
   let removeImage;
   const imageState = element(doc, 'p', 'gws-item-image-state'); imageState.setAttribute('role', 'status'); imageState.hidden = true;
-  for (const [group, paths] of [...groups[type], ['other', ['source', 'img']]]) {
+  const text = element(doc, 'section', 'gws-item-group'); text.append(field('description')); form.append(text);
+  for (const [group, paths] of [...groups[type], ['other', ['notes', 'source', 'img']]]) {
     const section = element(doc, 'section', 'gws-item-group'), fields = element(doc, 'div', 'gws-item-field-grid');
     section.dataset.gwsItemGroup = group;
     section.append(element(doc, 'h3', '', () => t(`item.group.${group}`)), fields);
-    for (const path of paths) fields.append(field(path));
+    // One line of switches closes each group.
+    const switches = element(doc, 'div', 'gws-item-switches');
+    for (const path of paths) (booleanFields.has(path) ? switches : fields).append(field(path));
+    if (switches.childElementCount) section.append(switches);
     if (group === 'other') {
-      const hint = element(doc, 'p', 'gws-field-hint', () => t('item.imageHint')); hint.id = `gws-item-image-hint-${++tabSequence}`;
-      controls.get('img').control.setAttribute('aria-describedby', `${controls.get('img').error.id} ${hint.id}`);
-      removeImage = element(doc, 'button', 'gws-button', () => t('item.removeImage')); removeImage.type = 'button'; removeImage.hidden = !canEdit();
+      removeImage = element(doc, 'button', 'gws-button', () => t('item.removeImage')); removeImage.type = 'button';
       removeImage.addEventListener('click', () => {
         controls.get('img').control.value = ''; setValidation('img'); changed('img', ''); controls.get('img').control.focus();
       }, optionsFor(signal));
-      section.append(hint, imageState, removeImage);
+      section.append(imageState, removeImage);
     }
-    detailGrid.append(section);
+    form.append(section);
   }
-  detailGrid.append(itemRulesEditor({doc,t,type,data,changed,canEdit,getLocale:env.getLocale,skills:env.skills,pools:env.pools,powers:env.powers}));
+  form.append(itemRulesEditor({doc,t,type,data,changed,canEdit,getLocale:env.getLocale,skills:env.skills,pools:env.pools,powers:env.powers}));
   let previousImage;
-  function display(path) {
-    const value = data()[path];
-    if (value === '' || value === null || value === undefined) return t('item.emptyValue');
-    if (path === 'die') return String(value).startsWith('d') ? String(value) : `d${value}`;
-    if (path === 'attribute' && ['agility', 'smarts', 'spirit', 'strength', 'vigor'].includes(value)) return t(`attribute.${value}`);
+  function factText(path) {
+    const values = data(), value = values[path];
+    if (path === 'range' && type === 'weapon') return weaponRange(values);
+    if (path === 'reload' && values.attackType === 'melee' || path === 'targetCount' && Number(value) === 1) return '';
+    if (path === 'damage') return String(value ?? '').replace(/\b(?:str|strength)\b/gi, t('attribute.short.strength'));
+    if (value === '' || value === null || value === undefined) return '';
+    if (booleanFields.has(path)) return value === true ? t('common.yes') : '';
+    if (path === 'quantity') return Number(value) === 1 ? '' : String(value);
+    if (path === 'die') return `d${String(value).replace(/^d/i, '')}`;
+    if (path === 'attribute' && ATTRIBUTE_IDS.includes(value)) return t(`attribute.${value}`);
+    if (maximums[path] && Number(values[maximums[path]])) return `${value}/${values[maximums[path]]}`;
+    if (numericFields.has(path) && !Number(value)) return '';
+    if (signedFields.has(path)) return signed(Number(value));
+    if (path === 'weight') return `${value} ${values.weightUnit || 'kg'}`;
     return String(value);
   }
-  function refresh() {
-    updateCounters();
-    for (const {path, output} of proseOutputs) {
-      const text = String(data()[path] || ''); bindTranslation(output, 'textContent', () => text || t(path === 'description' ? 'item.descriptionEmpty' : 'item.notesEmpty'));
-      output.classList.toggle('gws-item-empty', !text);
+  function facts() {
+    const values = data(), rows = [];
+    if (type === 'weapon' && values.attackType) rows.push([t('rules.attackType'), t(`rules.attackType.${values.attackType}`)]);
+    if (type === 'armor' && values.kind === 'shield') rows.push([t('rules.armorKind'), t('rules.shield')]);
+    if (type === 'skill' && values.role) rows.push([t('rules.skillRole'), t(`rules.skillRole.${values.role}`)]);
+    for (const [, paths] of groups[type]) for (const path of paths) {
+      if (longFields.has(path) || hiddenFacts.has(path)) continue;
+      const shown = factText(path); if (shown) rows.push([t(`item.field.${path}`), shown]);
     }
-    for (const {path, output} of outputs) bindTranslation(output, 'textContent', () => display(path));
+    if (type === 'armor' && !values.coverage && values.locations?.length) rows.push([t('item.field.coverage'), values.locations.map(id => t(`rules.location.${id}`)).join(', ')]);
+    if (type === 'power' && !values.skill) {const skill = (env.skills || []).find(row => row.id === values.skillId); if (skill) rows.push([t('rules.arcaneSkill'), skill.name]);}
+    if (type === 'effect') {if (Number(values.remaining)) rows.push([t('rules.clockRemaining'), String(values.remaining)]); rows.push([t('common.active'), t(values.active ? 'common.yes' : 'common.no')]);}
+    if (type === 'arcane-device') {const names = (env.powers || []).filter(row => values.powerIds?.includes(row.id)).map(row => row.name); if (names.length) rows.push([t('rules.devicePowers'), names.join(', ')]);}
+    if (values.source) rows.push([t('item.field.source'), String(values.source)]);
+    return rows;
+  }
+  /** What a modifier changes, in the words of the sheet. */
+  function modifierRows() {
+    return (Array.isArray(data().modifiers) ? data().modifiers : []).filter(entry => entry.enabled !== false && entry.target).map(entry => {
+      const [group, id, step] = entry.target.split('.');
+      const name = group === 'attribute' ? t(`attribute.${id}`) : group === 'skill' ? (env.skills || []).find(row => row.id === id)?.name || t('item.type.skill')
+        : t({parry: 'stat.parry', toughness: 'stat.toughness', armor: 'stat.armor', pace: 'stat.pace', damage: 'rules.damage', running: 'rules.runningModifier', load: 'rules.loadLimit', wounds: 'resource.wounds', fatigue: 'resource.fatigue'}[group] || 'rules.modifierTarget');
+      return [step === 'steps' ? t('rules.modifierDieSteps', {name}) : name, entry.mode === 'override' ? `= ${entry.value}` : signed(Number(entry.value) || 0)];
+    });
+  }
+  function definitions(rows, className) {
+    const list = element(doc, 'dl', className);
+    for (const [label, value] of rows) {const row = element(doc, 'div'); row.append(element(doc, 'dt', '', label), element(doc, 'dd', '', value)); list.append(row);}
+    return list;
+  }
+  function drawReader() {
+    reader.replaceChildren(); const values = facts(), modifiers = modifierRows();
+    if (values.length) reader.append(definitions(values, 'gws-item-facts'));
+    for (const path of ['requirements', 'properties', 'trapping', 'description', 'notes']) {
+      const parts = paragraphs(data()[path]); if (!parts.length || path !== 'description' && path !== 'notes' && !groups[type].some(([, paths]) => paths.includes(path))) continue;
+      const section = element(doc, 'section', 'gws-prose'); section.dataset.gwsItemText = path;
+      section.append(element(doc, 'h3', '', t(`item.field.${path}`)), ...parts.map(part => element(doc, 'p', '', part))); reader.append(section);
+    }
+    if (modifiers.length) {const section = element(doc, 'section', 'gws-prose'); section.append(element(doc, 'h3', '', t('rules.itemAutomation')), definitions(modifiers, 'gws-item-modifiers')); reader.append(section);}
+    if (!reader.childElementCount) reader.append(element(doc, 'p', 'gws-empty', t('common.empty')));
+  }
+  function refresh() {
+    updateCounters(); bindTranslation(heading, 'textContent', name() || (() => t('item.untitled')));
     const src = itemImageUrl(data().img, doc.baseURI);
     if (src !== previousImage) {
       previousImage = src; image.hidden = true; placeholder.hidden = false; portrait.dataset.imageState = src ? 'loading' : 'empty';
@@ -378,20 +392,13 @@ export function itemEditor(env) {
       bindTranslation(imageState, 'textContent', () => t(data().img ? 'item.imageInvalid' : 'item.imageEmpty')); imageState.hidden = !!src || !data().img;
       if (src) image.src = src; else image.removeAttribute('src');
     }
-    removeImage.disabled = !canEdit() || !data().img;
-    reading.replaceChildren();
-    // The header already shows the item facts; keep only additional metadata here.
-    for (const path of ['source']) {
-      if (data()[path] === '' || data()[path] === null || data()[path] === undefined) continue;
-      const row = element(doc, 'div'); row.append(element(doc, 'dt', '', () => t(`item.field.${path}`)), element(doc, 'dd', '', () => display(path))); reading.append(row);
-    }
-    reading.hidden = !reading.childElementCount;
-    aside.hidden = !reading.childElementCount;
+    removeImage.hidden = !canEdit() || !data().img;
+    if (!editing) drawReader();
   }
-  function updateCounters() { for (const {control, counter} of counters) bindTranslation(counter, 'textContent', () => t('item.characters', {count: control.value.length, max: control.maxLength})); }
-  refresh(); activate(active); root.refresh = refresh; root.validate = validate; root.showError = showError;
+  function updateCounters() { for (const {control, counter} of counters) {counter.hidden = control.value.length < control.maxLength * .9; bindTranslation(counter, 'textContent', () => t('item.characters', {count: control.value.length, max: control.maxLength}));} }
+  refresh(); setEditing(editing); root.refresh = refresh; root.validate = validate; root.showError = showError;
   root.clearError = () => { localNotice.hidden = true; };
-  root.refreshLanguage = () => {refreshTranslations(root); for (const path of [...validations.keys()]) validateField(path);};
+  root.refreshLanguage = () => {refreshTranslations(root); if (!editing) drawReader(); for (const path of [...validations.keys()]) validateField(path);};
   root.initialFocus = '[data-gws-item-field="core.name"]'; return root;
 }
 
@@ -405,11 +412,12 @@ export async function mountItemSheet(block, system = {}) {
   const shell = element(doc, 'form', 'gws-sheet gws-item-sheet'), notice = element(doc, 'p', 'gws-item-notice');
   shell.setAttribute('translate', 'no'); shell.noValidate = true; shell.addEventListener('submit', event => event.preventDefault(), optionsFor(signal));
   notice.setAttribute('role', 'alert'); notice.hidden = true;
-  const footer = element(doc, 'footer', 'gws-item-statusbar'), indicator = element(doc, 'span', 'gws-save-status');
+  const footer = element(doc, 'footer', 'gws-item-statusbar gws-save-line'), indicator = element(doc, 'span', 'gws-save-status');
   indicator.setAttribute('role', 'status'); indicator.setAttribute('aria-live', 'polite');
   const retry = element(doc, 'button', 'gws-button', () => t('common.retry')); retry.type = 'button'; retry.hidden = true; footer.append(indicator, retry);
   const recovery = element(doc, 'button', 'gws-button', () => t('item.recoverConflict')); recovery.type = 'button'; recovery.hidden = true; footer.append(recovery);
-  const state = {tab: 'description'};
+  const filled = Object.keys(createItemSheet(canonicalType(raw.type))).some(key => !['schemaVersion', 'id'].includes(key) && raw.data?.[key] !== undefined && JSON.stringify(raw.data[key]) !== JSON.stringify(createItemSheet(canonicalType(raw.type))[key]));
+  const state = {mode: filled ? 'read' : 'edit'};
   let disposed = false, refreshing, editor, recoveryModal;
   function showError(error) {
     if (disposed || signal?.aborted) return;
@@ -421,14 +429,15 @@ export async function mountItemSheet(block, system = {}) {
   const controller = createItemSaveController({item: initial, write: (payload, options) => api.items.update(payload, options), signal,
     onStatus(status) {
       indicator.dataset.state = status;
-      bindTranslation(indicator, 'textContent', () => t({saved: 'common.saved', saving: 'common.saving', waiting: 'common.waiting', error: 'common.saveError', readonly: 'common.readOnly'}[status]));
+      const key = {saving: 'common.saving', error: 'common.saveError', readonly: 'common.readOnly'}[status];
+      bindTranslation(indicator, 'textContent', () => key ? t(key) : ''); footer.hidden = !key;
       if (status === 'saved') {notice.hidden = true; editor?.clearError();}
       if (status !== 'error') retry.hidden = true;
       if (status === 'saved' || status === 'readonly') recovery.hidden = true;
     }, onError: showError});
   function render() {
     editor = itemEditor({doc, t, type: controller.item.type, data: () => controller.item.data, name: () => controller.item.name,
-      canEdit: () => editable(controller.item), changed: controller.change, signal, state, beforeTabChange: controller.flush, onError: showError});
+      canEdit: () => editable(controller.item), changed: controller.change, signal, state, onError: showError});
     shell.replaceChildren(notice, editor, footer);
   }
   function flush() {

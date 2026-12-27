@@ -25,7 +25,7 @@ from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
-from review_server import MODULE, default_archive, host_root
+from review_server import MODULE, default_archive, host_root, enter
 
 
 COLLECTIONS = {
@@ -40,7 +40,7 @@ def fingerprint(path: Path) -> str | None:
 
 
 def start_fixture(root: Path, output: Path, archive: Path, port: int, *, with_card_deck: bool = False,
-                  translator_zip: Path | None = None, legacy_companion: bool = False):
+                  translator_zip: Path | None = None, legacy_companion: bool = False, new_table: bool = False):
     seed_path = output / "seed.json"
     log = (output / "server.log").open("w", encoding="utf-8")
     fixture = output / "fixture"
@@ -58,6 +58,8 @@ def start_fixture(root: Path, output: Path, archive: Path, port: int, *, with_ca
         "--seed", str(seed_path), "--port", str(port)]
     if with_card_deck:
         command.append('--with-card-deck')
+    if new_table:
+        command.append('--new-table')
     if legacy_companion:
         command.append('--legacy-companion')
     if translator_zip:
@@ -94,6 +96,22 @@ def open_actor(page, actor_id: str):
     page.evaluate("id => window.gravewrightActors.open(id)", actor_id)
     window = page.locator(f'.actor-directory__sheet[data-actor-id="{actor_id}"]')
     expect(window.locator(".gws-sheet")).to_be_visible()
+    return window
+
+
+def edit(window, editing=True):
+    """Switch between playing and editing; a sheet opens ready to play."""
+    toggle = window.locator('[data-gws-edit-mode]')
+    if (toggle.get_attribute('aria-pressed') == 'true') != editing:
+        toggle.click()
+    expect(toggle).to_have_attribute('aria-pressed', str(editing).lower())
+    return window
+
+
+def edit_item(window):
+    if window.locator('.gws-item-reading').is_visible():
+        window.locator('[data-gws-item-edit]').click()
+    expect(window.locator('[data-gws-item-field="core.name"]')).to_be_visible()
     return window
 
 
@@ -143,6 +161,7 @@ def test_sheets(seed: dict, output: Path) -> dict:
             page.goto(seed["base"] + "/game/" + seed["campaign"])
             page.wait_for_function("!!window.gravewrightActors && !!window.gravewrightItems && !!window.gravewright")
             expect(page.locator(".game-menubar__presence")).to_have_attribute("data-presence", "seated", timeout=15000)
+            enter(page)
             contexts[role] = context
             pages[role] = page
         page = pages["gm"]
@@ -158,12 +177,13 @@ def test_sheets(seed: dict, output: Path) -> dict:
         window = open_actor(page, actor_id)
         sheet = window.locator(".gws-sheet")
         expect(sheet.locator(".gws-attribute")).to_have_count(5)
-        expect(sheet.locator('[data-resource="wounds"] .gws-pip')).to_have_count(3)
-        expect(sheet.locator('[data-resource="fatigue"] .gws-pip')).to_have_count(2)
+        expect(sheet.locator('[data-gws-vital="wounds"] .gws-pip')).to_have_count(3)
+        expect(sheet.locator('[data-gws-vital="fatigue"] .gws-pip')).to_have_count(2)
         expect(window.locator(".pdf-sheet__tabs")).to_have_count(0)
+        edit(window)
         sheet.locator('[data-gws-path="identity.concept"]').fill("Conceito pessoal de teste")
-        sheet.locator('[data-resource="wounds"] .gws-pip').nth(1).click()
-        sheet.locator('[data-resource="fatigue"] .gws-pip').first.click()
+        sheet.locator('[data-gws-vital="wounds"] .gws-pip').nth(1).click()
+        sheet.locator('[data-gws-vital="fatigue"] .gws-pip').first.click()
         # Close immediately: persistence must include debounced edits and counters.
         close_actor(window)
         saved = read_actor(page, actor_id)
@@ -173,8 +193,10 @@ def test_sheets(seed: dict, output: Path) -> dict:
 
         window = open_actor(page, actor_id)
         sheet = window.locator(".gws-sheet")
-        expect(sheet.locator('[data-gws-path="identity.concept"]')).to_have_value("Conceito pessoal de teste")
-        for tab in ("equipment", "features", "powers", "notes", "overview"):
+        expect(sheet.locator('.gws-identity-line')).to_contain_text("Conceito pessoal de teste")
+        assert sheet.locator('[data-gws-path]').count() == 0
+        edit(window)
+        for tab in ("gear", "features", "powers", "notes", "main"):
             sheet.locator(f'[data-gws-tab="{tab}"]').click()
             expect(sheet.locator(f'[data-gws-panel="{tab}"]')).to_be_visible()
         sheet.locator('[data-gws-tab="notes"]').click()
@@ -191,13 +213,10 @@ def test_sheets(seed: dict, output: Path) -> dict:
             })""", {"type": item_type, "reader": seed["users"]["reader"]})
             item_ids[item_type] = document["id"]
             item_window = open_item(page, document["id"])
+            edit_item(item_window)
             item_window.locator('[data-gws-item-field="description"]').fill("Anotação pessoal de teste · " + item_type)
-            item_window.locator('[data-gws-item-tab="details"]').click()
-            expect(item_window.locator('[data-gws-item-tab="details"]')).to_have_attribute("aria-selected", "true")
             if item_type == "weapon":
                 item_window.locator('[data-gws-item-field="damage"]').fill("Expressão pessoal de teste")
-            item_window.locator('[data-gws-item-tab="description"]').click()
-            expect(item_window.locator('[data-gws-item-tab="description"]')).to_have_attribute("aria-selected", "true")
             close_item(item_window)
             persisted = page.evaluate("async id=>await gravewright.items.get(id)", document["id"])
             assert persisted["data"]["description"] == "Anotação pessoal de teste · " + item_type
@@ -230,10 +249,10 @@ def test_sheets(seed: dict, output: Path) -> dict:
 
         window = open_actor(page, actor_id)
         sheet = window.locator(".gws-sheet")
-        sheet.locator('[data-gws-tab="equipment"]').click()
+        sheet.locator('[data-gws-tab="gear"]').click()
         weapon = next(entry for entry in owned["inventory"] if entry["type"] == "weapon")
         row = sheet.locator(f'[data-entry-id="{weapon["id"]}"]')
-        row.locator('input[type="checkbox"]').first.check()
+        row.locator('.gws-dot').click()
         close_actor(window)
         equipped = next(entry for entry in read_actor(page, actor_id)["data"]["inventory"] if entry["id"] == weapon["id"])
         assert equipped["equipped"] is True
@@ -242,14 +261,14 @@ def test_sheets(seed: dict, output: Path) -> dict:
         # personal skill template and immediately add an owned copy to the sheet.
         window = open_actor(page, actor_id)
         sheet = window.locator(".gws-sheet")
-        sheet.locator(".gws-skills > button").click()
+        edit(window)
+        sheet.locator(".gws-skills h3 button").click()
         library = page.locator(".gws-modal").last
         library.get_by_role("button", name="Criar item", exact=True).click()
         creation = page.locator('.gws-modal').filter(has=page.locator('[data-gws-item-field="core.name"]'))
         expect(creation).to_be_visible()
         creation.locator('[data-gws-item-field="core.name"]').fill("Perícia pessoal de teste")
         creation.locator('[data-gws-item-field="description"]').fill("Descrição pessoal criada no teste.")
-        creation.locator('[data-gws-item-tab="details"]').click()
         creation.locator('[data-gws-item-field="die"]').select_option("6")
         creation.get_by_role("button", name="Criar e adicionar à ficha", exact=True).click()
         expect(creation).to_have_count(0)
@@ -260,7 +279,7 @@ def test_sheets(seed: dict, output: Path) -> dict:
         assert personal["data"]["die"] == 6
         personal_copy = next(entry for entry in read_actor(page, actor_id)["data"]["skills"] if entry["sourceId"] == personal["id"])
         personal_row = sheet.locator(f'[data-entry-id="{personal_copy["id"]}"]')
-        personal_row.locator(".gws-link").click()
+        personal_row.locator(".gws-skill-name").click()
         embedded = page.locator(".gws-modal").last
         embedded.locator('[data-gws-item-field="description"]').fill("Descrição alterada somente na cópia.")
         embedded.locator(".gws-modal-close").click()
@@ -276,6 +295,7 @@ def test_sheets(seed: dict, output: Path) -> dict:
         page.get_by_role("button", name="Token: Cópia independente de teste", exact=True).press("Enter")
         token_window = page.locator(f'.token-sheet[data-token-id="{seed["snapshotToken"]}"]')
         expect(token_window.locator(".gws-sheet")).to_be_visible()
+        edit(token_window)
         token_window.locator('[data-gws-path="identity.concept"]').fill("Mudança somente na cópia")
         close_actor(token_window)
         assert read_actor(page, actor_id, seed["snapshotToken"])["data"]["identity"]["concept"] == "Mudança somente na cópia"
@@ -284,8 +304,8 @@ def test_sheets(seed: dict, output: Path) -> dict:
 
         reader = pages["reader"]
         reader_window = open_actor(reader, actor_id)
-        expect(reader_window.locator('[data-gws-path="identity.concept"]')).to_have_value("Conceito pessoal de teste")
-        assert reader_window.locator('[data-gws-path]').evaluate_all("elements=>elements.every(element=>element.disabled || element.readOnly)")
+        expect(reader_window.locator('.gws-identity-line')).to_contain_text("Conceito pessoal de teste")
+        assert reader_window.locator('[data-gws-path], [data-gws-edit-mode], .gws-banner-actions').count() == 0
         assert reader_window.locator('.gws-pip').evaluate_all("elements=>elements.every(element=>element.disabled)")
         before = read_actor(reader, actor_id)
         drop_item(reader, reader_window, item_ids["weapon"], seed["campaign"])
@@ -301,14 +321,16 @@ def test_sheets(seed: dict, output: Path) -> dict:
         assert denied in {"permission_denied", "not_found"}, denied
         assert read_actor(reader, actor_id)["data"] == before["data"]
         item_window = open_item(reader, item_ids["weapon"])
+        expect(item_window.locator('.gws-item-reading')).to_be_visible()
         assert item_window.locator('[data-gws-item-field="description"]').evaluate("element=>element.readOnly || element.disabled")
+        assert not item_window.locator('[data-gws-item-edit]').is_visible()
         close_item(item_window)
 
         window = open_actor(page, actor_id)
-        window.locator('[data-gws-tab="overview"]').click()
-        page.screenshot(path=str(output / "swade-sheet-overview.png"))
-        window.locator('[data-gws-tab="equipment"]').click()
-        page.screenshot(path=str(output / "swade-sheet-equipment.png"))
+        window.locator('[data-gws-tab="main"]').click()
+        page.screenshot(path=str(output / "swade-sheet-main.png"))
+        window.locator('[data-gws-tab="gear"]').click()
+        page.screenshot(path=str(output / "swade-sheet-gear.png"))
         close_actor(window)
         item_window = open_item(page, item_ids["weapon"])
         page.screenshot(path=str(output / "swade-item-template.png"))

@@ -4,171 +4,184 @@ import {createDeckImporter, validateDeckCatalog} from './deck-importer.js';
 import {PUBLIC_PACKAGE_NAME, OFFICIAL_LOGO, PERMISSION_NOTICE} from './permission.js';
 import {openLegacyMigration} from './legacy-ui.js';
 
-/** Optional native module hook: every control and asset belongs to this package. */
-export async function openCustomization(context, system) {
-  if (system.customization?.isConnected) {system.customization.querySelector('button')?.focus();return;}
-  const {api,assets,storage,signal} = context, t = system.t, doc = globalThis.document;
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
+/** The settings of the table: deck, currency and rules. `setup` is the first configuration of a new table. */
+export async function openCustomization(context, system, {setup = false} = {}) {
+  if (system.customization?.isConnected) {system.customization.querySelector('button')?.focus();return system.customization;}
+  const {api,assets,signal} = context, t = system.t, doc = globalThis.document;
   await system.settings.refresh();
   if (system.compatibility) {
     try {await system.compatibility.refresh();}
     catch (error) {if (signal.aborted || error.code === 'cancelled') throw error;}
   }
-  const modal = openModal(api,doc,()=>t('settings.title'),signal,()=>t('common.close'));
-  modal.classList.add('gws-customization'); system.customization = modal;
-  const body = el(doc,'div','gws-modal-body'), notice = el(doc,'p','gws-customize-notice'); notice.setAttribute('role','status'); notice.hidden = true;
-  const tabs = el(doc,'nav','gws-tabs');bindTranslation(tabs,'aria-label',()=>t('settings.title'));
-  const content = el(doc,'div','gws-customize-content'); body.append(tabs,notice,content); modal.append(body);
-  let tab = 'decks', draft = system.settings.current, base = system.settings.current, revision = system.settings.revision, dirty = false, busy = false, work, catalog, decks = [], cancelImport;
-  const importer = createDeckImporter(context);
-  const tabButtons = new Map();
-  const previews = new Set();
-  function message(key, params) {bindTranslation(notice,'textContent',()=>t(key,params)); notice.hidden = !key; notice.setAttribute('role',key.includes('error') || key.includes('conflict') ? 'alert':'status');}
-  function button(key, task, disabled = false) {
-    const node = el(doc,'button','gws-button',()=>t(key)); node.type = 'button';node.disabled = disabled;
-    node.onclick = () => {void run(task).catch(() => {});}; return node;
+  const modal = openModal(api,doc,()=>t(setup ? 'settings.setupTitle' : 'settings.title'),signal,()=>t('common.close'));
+  modal.classList.add('gws-customization'); system.customization = modal; modal.dataset.gwsSetup = String(setup);
+  const isGM = system.settings.isGM, body = el(doc,'div','gws-modal-body'), notice = el(doc,'p','gws-customize-notice'), content = el(doc,'div','gws-customize-content');
+  notice.setAttribute('role','status'); notice.hidden = true;
+  const importer = createDeckImporter(context), previews = new Set(), tabs = el(doc,'nav','gws-tabs'), tabButtons = new Map();
+  let tab = 'table', base = system.settings.current, draft = system.settings.current, revision = system.settings.revision, choice = '', busy = false, conflict = false, work, catalog, decks = [], cancelImport, progress = null;
+  body.append(...setup ? [] : [tabs],notice,content); modal.append(body);
+
+  const deckChoice = settings => {
+    if (settings.deck.themeId && decks.some(deck => deck.id === settings.deck.instanceId)) return `theme:${settings.deck.themeId}`;
+    return decks.some(deck => deck.id === settings.deck.instanceId) ? `deck:${settings.deck.instanceId}` : '';
+  };
+  // A new table starts with a deck already marked; confirming is one click.
+  const suggested = () => deckChoice(base) || (setup ? 'theme:gravewright' : '');
+  const changed = () => !same(draft.currency,base.currency) || !same(draft.rules,base.rules) || choice !== suggested();
+  function message(key, params) {
+    notice.hidden = !key; if (!key) return;
+    bindTranslation(notice,'textContent',()=>t(key,params)); notice.setAttribute('role',/error|conflict|hostUpdate/.test(key) ? 'alert' : 'status');
   }
-  function updateBusy(value) {
-    busy = value;modal.setAttribute('aria-busy',String(value));
-    for (const node of modal.querySelectorAll('button,input,select')) {
-      if (node.closest('.gws-modal-title')) continue;
-      node.disabled = value || node.dataset.gwsReadOnly === 'true';
-    }
+  function update() {
+    modal.setAttribute('aria-busy',String(busy));
+    for (const node of content.querySelectorAll('button,input,select')) node.disabled = busy || node.dataset.gwsReadOnly === 'true';
+    for (const node of tabButtons.values()) node.disabled = busy;
+    const save = content.querySelector('[data-gws-save]'); if (save) save.disabled = busy || conflict || (setup ? !choice : !changed());
+    const reload = content.querySelector('[data-gws-reload]'); if (reload) reload.hidden = !conflict;
+    for (const node of content.querySelectorAll('.gws-deck-option')) node.classList.toggle('gws-deck-selected',choice === `theme:${node.dataset.gwsTheme}`);
   }
+  function reset() {base = system.settings.current; draft = system.settings.current; revision = system.settings.revision; choice = suggested(); conflict = false;}
   async function run(task) {
     if (busy || signal.aborted) return;
-    updateBusy(true); message('');
-    work = Promise.resolve().then(task);
+    busy = true; message(''); update(); work = Promise.resolve().then(task);
     try {await work;} catch (error) {
-      if (error.code === 'cancelled') message('settings.importPaused');
-      else message(error.code === 'conflict' ? 'settings.conflict' : error.code === 'host-update-required' ? 'settings.hostUpdateRequired' : 'settings.error');
-    } finally {work = null; if (modal.isConnected) {updateBusy(false);render();}}
+      conflict = error.code === 'conflict';
+      message({conflict:'settings.conflict',cancelled:'settings.importPaused','host-update-required':'settings.hostUpdateRequired'}[error.code] ?? 'settings.error');
+    } finally {work = null; cancelImport = null; busy = false; progress?.remove(); progress = null; if (modal.isConnected) update();}
   }
-  function mark() {dirty = true;content.querySelector('[data-gws-save]')?.removeAttribute('disabled');}
-  function field(title, description, control) {
-    const label = el(doc,'label','gws-setting-field'), copy = el(doc,'span','gws-setting-copy');
-    bindTranslation(control,'aria-label',()=>t(title));
-    copy.append(el(doc,'strong','',()=>t(title)));if(description)copy.append(el(doc,'small','gws-field-hint',()=>t(description)));
-    label.append(copy,control);return label;
-  }
-  function checkbox(key, description, checked, change) {
-    const input = el(doc,'input'); input.type = 'checkbox';input.checked = checked;input.disabled = !system.settings.isGM;
-    input.dataset.gwsReadOnly = String(!system.settings.isGM);input.onchange = () => {change(input.checked);mark();};
-    return field(key,description,input);
-  }
-  function group(title) {const section=el(doc,'section','gws-settings-group');section.append(el(doc,'h3','',()=>t(title)));return section;}
-  async function chooseDeck(choice) {
-    await system.settings.refresh();
-    const next = system.settings.current;
-    if(dirty && (JSON.stringify(next.rules)!==JSON.stringify(base.rules) || JSON.stringify(next.currency)!==JSON.stringify(base.currency)))throw Object.assign(new Error('conflict'),{code:'conflict'});
-    next.deck = choice;
-    await system.settings.save(next,{expectedRevision:system.settings.revision});
-    base = system.settings.current;
-    draft = dirty ? {...base,currency:draft.currency,rules:draft.rules} : base;
-    revision = system.settings.revision; message('settings.deckSelected',{name:choice.name});
-    decks = (await api.cards.state()).decks;
+  const writable = node => {node.dataset.gwsReadOnly = String(!isGM); node.disabled = !isGM; return node;};
+  function section(title, ...nodes) {const node = el(doc,'section','gws-settings-group'); node.append(el(doc,'h3','',()=>t(title)),...nodes); return node;}
+  function toggle(key, hint, checked, change) {
+    const label = el(doc,'label','gws-setting-switch'), input = writable(el(doc,'input')); input.type = 'checkbox'; input.checked = checked;
+    bindTranslation(label,'title',()=>t(hint)); input.onchange = () => {change(input.checked); update();};
+    label.append(input,el(doc,'span','',()=>t(key))); return label;
   }
   function preview(theme) {
     const window = openModal(api,doc,()=>t(theme.titleKey),signal,()=>t('common.close')); window.classList.add('gws-deck-preview');
-    previews.add(window);window.addEventListener('close',()=>previews.delete(window),{once:true});
-    const grid=el(doc,'div','gws-modal-body gws-card-gallery');
-    for(const card of theme.cards) {const figure=el(doc,'figure','gws-card-preview'),img=el(doc,'img');img.src=assets.url(card.front);img.alt=card.name;img.loading='lazy';figure.append(img,el(doc,'figcaption','',card.name));grid.append(figure);}
+    previews.add(window); window.addEventListener('close',()=>previews.delete(window),{once:true});
+    const grid = el(doc,'div','gws-modal-body gws-card-gallery');
+    for (const card of theme.cards) {const figure = el(doc,'figure','gws-card-preview'), img = el(doc,'img'); img.src = assets.url(card.front); img.alt = card.name; img.loading = 'lazy'; figure.append(img,el(doc,'figcaption','',card.name)); grid.append(figure);}
     window.append(grid);
   }
-  function renderDecks() {
-    const info=el(doc,'p','gws-field-hint',()=>t('settings.deckHint'));content.append(info);
-    const gallery=el(doc,'div','gws-deck-gallery');content.append(gallery);
-    for(const theme of catalog.themes) {
-      const section=el(doc,'section','gws-deck-option'),image=el(doc,'img','gws-deck-cover');image.src=assets.url(theme.preview);bindTranslation(image,'alt',()=>t(theme.titleKey));image.loading='lazy';
-      const heading=el(doc,'div','gws-deck-heading');heading.append(el(doc,'h3','',()=>t(theme.titleKey)));
-      const selected=draft.deck.themeId===theme.id && decks.some(deck=>deck.id===draft.deck.instanceId);
-      if(selected){section.classList.add('gws-deck-selected');heading.append(el(doc,'span','gws-deck-badge',()=>t('settings.selected')));}
-      const actions=el(doc,'div','gws-deck-actions');
-      const see=button('settings.preview',()=>preview(theme));
-      const use=button(selected?'settings.useAgain':'settings.createAndUse',async()=>{
-        let choice;
-        if(selected)choice={...draft.deck};
-        else {
-          const shared=system.settings.current.deck;
-          if(shared.themeId===theme.id && decks.some(deck=>deck.id===shared.instanceId))choice=shared;
-          else {
-            cancelImport=new AbortController();
-            const progress=el(doc,'progress','gws-import-progress');progress.max=55;progress.value=0;content.prepend(progress);
-            choice=await importer.importTheme(theme,{name:t(theme.titleKey),signal:cancelImport.signal,
-              onProgress:state=>{progress.value=state.completed;message(state.stage==='images'?'settings.importProgress':'settings.importFinishing',state);}});
-          }
-        }
-        await chooseDeck(choice);cancelImport=null;
-      },!system.settings.isGM);use.dataset.gwsReadOnly=String(!system.settings.isGM);use.dataset.gwsDeckTheme=theme.id;
-      actions.append(see,use);section.append(image,heading,el(doc,'p','gws-field-hint',()=>t(theme.descriptionKey)),el(doc,'small','',()=>t('settings.cardCount')),actions);gallery.append(section);
+  function deckSection() {
+    const gallery = el(doc,'div','gws-deck-gallery'); gallery.setAttribute('role','radiogroup'); bindTranslation(gallery,'aria-label',()=>t('settings.decks'));
+    const select = decks.some(deck => deck.id !== base.deck.instanceId || !base.deck.themeId) || choice.startsWith('deck:') ? writable(el(doc,'select')) : null;
+    for (const theme of catalog.themes) {
+      const node = el(doc,'div','gws-deck-option'), label = el(doc,'label'), input = writable(el(doc,'input')), image = el(doc,'img','gws-deck-cover');
+      node.dataset.gwsTheme = theme.id; input.type = 'radio'; input.name = 'gws-deck'; input.dataset.gwsDeckTheme = theme.id; input.checked = choice === `theme:${theme.id}`;
+      input.onchange = () => {choice = `theme:${theme.id}`; if (select) select.value = ''; update();};
+      image.src = assets.url(theme.preview); image.alt = ''; const title = el(doc,'span','gws-deck-name'); title.append(input,el(doc,'strong','',()=>t(theme.titleKey))); label.append(image,title);
+      const see = el(doc,'button','gws-button gws-link',()=>t('settings.preview')); see.type = 'button'; see.onclick = () => preview(theme);
+      node.append(label,see); gallery.append(node);
     }
-    const existing=group('settings.existingDeck'), select=el(doc,'select');bindTranslation(select,'aria-label',()=>t('settings.existingDeck'));select.disabled=!system.settings.isGM;select.dataset.gwsReadOnly=String(!system.settings.isGM);
-    const empty=el(doc,'option','',()=>t('settings.chooseDeck'));empty.value='';select.append(empty);
-    for(const deck of decks){const option=el(doc,'option','',deck.name);option.value=deck.id;select.append(option);}select.value=decks.some(deck=>deck.id===draft.deck.instanceId)?draft.deck.instanceId:'';
-    const choose=button('settings.useDeck',async()=>{
-      const current=(await api.cards.state()).decks.find(deck=>deck.id===select.value);if(!current)throw Object.assign(new Error('deck-required'),{code:'deck-required'});
-      await chooseDeck({instanceId:current.id,name:current.name,themeId:''});
-    },!system.settings.isGM || !select.value);choose.dataset.gwsReadOnly=String(!system.settings.isGM);select.onchange=()=>{choose.disabled=!system.settings.isGM || !select.value;};
-    existing.append(el(doc,'p','gws-field-hint',()=>t('settings.existingDeckHint')),select,choose);content.append(existing);
+    if (!select) return section('settings.decks',gallery);
+    select.dataset.gwsDeck = ''; bindTranslation(select,'aria-label',()=>t('settings.existingDeck'));
+    const empty = el(doc,'option','','—'); empty.value = ''; select.append(empty);
+    for (const deck of decks) {const option = el(doc,'option','',deck.name); option.value = deck.id; select.append(option);}
+    select.value = choice.startsWith('deck:') ? choice.slice(5) : '';
+    select.onchange = () => {choice = select.value ? `deck:${select.value}` : ''; for (const input of gallery.querySelectorAll('input')) input.checked = false; update();};
+    const row = el(doc,'label','gws-setting-row'); row.append(el(doc,'span','',()=>t('settings.existingDeck')),select);
+    return section('settings.decks',gallery,row);
   }
-  function renderRules() {
-    const currency=group('settings.currency');currency.append(checkbox('settings.showCurrency','settings.showCurrencyHint',draft.currency.enabled,value=>{draft.currency.enabled=value;}));
-    const name=el(doc,'input');name.type='text';name.maxLength=60;name.value=draft.currency.label;bindTranslation(name,'placeholder',()=>t('rules.gold'));name.disabled=!system.settings.isGM;name.dataset.gwsReadOnly=String(!system.settings.isGM);name.dataset.gwsCurrencyLabel='';name.oninput=()=>{draft.currency.label=name.value;mark();};currency.append(field('settings.currencyName','settings.currencyNameHint',name));content.append(currency);
-    const rules=group('settings.rules');rules.append(el(doc,'p','gws-field-hint',()=>t('settings.inheritHint')));
-    rules.append(checkbox('settings.usePowerPoints','settings.usePowerPointsHint',!draft.rules.noPowerPoints,value=>{draft.rules.noPowerPoints=!value;}));
-    for(const key of Object.keys(RULE_DEFAULTS).filter(key=>key!=='noPowerPoints')) {
-      const row=checkbox(`settings.rule.${key}`,`settings.rule.${key}.hint`,draft.rules[key],value=>{draft.rules[key]=value;});row.querySelector('input').dataset.gwsRule=key;rules.append(row);
+  function renderTable() {
+    const name = writable(el(doc,'input')); name.type = 'text'; name.maxLength = 60; name.value = draft.currency.label; name.dataset.gwsCurrencyLabel = '';
+    bindTranslation(name,'placeholder',()=>t('rules.gold')); bindTranslation(name,'aria-label',()=>t('settings.currencyName')); name.oninput = () => {draft.currency.label = name.value; update();};
+    const row = el(doc,'label','gws-setting-row'); row.append(el(doc,'span','',()=>t('settings.currencyName')),name);
+    const rules = el(doc,'div','gws-setting-switches');
+    rules.append(toggle('settings.usePowerPoints','settings.usePowerPointsHint',!draft.rules.noPowerPoints,value=>{draft.rules.noPowerPoints = !value;}));
+    for (const key of Object.keys(RULE_DEFAULTS).filter(key => key !== 'noPowerPoints')) {
+      const node = toggle(`settings.rule.${key}`,`settings.rule.${key}.hint`,draft.rules[key],value=>{draft.rules[key] = value;}); node.querySelector('input').dataset.gwsRule = key; rules.append(node);
     }
-    content.append(rules);
-    if(system.settings.isGM) {
-      const footer=el(doc,'footer','gws-modal-footer'),reload=button('settings.reload',async()=>{await system.settings.refresh();draft=base=system.settings.current;revision=system.settings.revision;dirty=false;message('');});
-      const save=button('common.save',async()=>{
-        await system.settings.save(draft,{expectedRevision:revision});revision=system.settings.revision;draft=base=system.settings.current;dirty=false;message('settings.saved');
-      },!dirty);save.dataset.gwsSave='';footer.append(reload,save);content.append(footer);
+    rules.append(toggle('settings.showCurrency','settings.showCurrencyHint',draft.currency.enabled,value=>{draft.currency.enabled = value;}));
+    content.append(deckSection(),section('settings.rules',row,rules));
+    if (!isGM) return;
+    const footer = el(doc,'footer','gws-modal-footer'), reload = el(doc,'button','gws-button',()=>t('settings.reload')), save = el(doc,'button','gws-button gws-primary',()=>t(setup ? 'settings.finish' : 'common.save'));
+    reload.type = save.type = 'button'; reload.dataset.gwsReload = ''; save.dataset.gwsSave = ''; footer.append(reload,save); content.append(footer);
+    reload.onclick = () => void run(async () => {await system.settings.refresh(); decks = (await api.cards.state()).decks; reset(); render();});
+    save.onclick = () => void run(saveAll);
+  }
+  async function deckOf() {
+    if (choice === deckChoice(base)) return base.deck;
+    decks = (await api.cards.state()).decks;
+    if (choice.startsWith('deck:')) {
+      const deck = decks.find(value => value.id === choice.slice(5)); if (!deck) throw Object.assign(new Error('deck-required'),{code:'deck-required'});
+      return {instanceId:deck.id,name:deck.name,themeId:''};
     }
+    const theme = catalog.themes.find(value => `theme:${value.id}` === choice); if (!theme) return base.deck;
+    cancelImport = new AbortController(); progress = el(doc,'progress','gws-import-progress'); progress.max = theme.cards.length + 1; progress.value = 0;
+    content.querySelector('.gws-modal-footer').prepend(progress);
+    return importer.importTheme(theme,{name:t(theme.titleKey),signal:cancelImport.signal,onProgress:state => {if (!progress) return;
+      progress.value = state.completed; bindTranslation(progress,'aria-label',()=>t('settings.importProgress',state));}});
+  }
+  async function saveAll() {
+    // Stop before importing when another GM has already changed the table.
+    await system.settings.refresh(); if (system.settings.revision !== revision) throw Object.assign(new Error('conflict'),{code:'conflict'});
+    const deck = await deckOf();
+    await system.settings.save({...draft,deck},{expectedRevision:revision});
+    if (setup) {queueMicrotask(() => modal.close()); return;}
+    decks = (await api.cards.state()).decks; reset(); render(); message('settings.saved');
   }
   function renderAbout() {
-    const section=el(doc,'section','gws-package-about'), logo=el(doc,'img','gws-permission-logo');
-    logo.src=assets.url(OFFICIAL_LOGO);logo.alt='Savage Worlds Fan Product';
-    const copy=el(doc,'div','gws-package-about-copy');
-    copy.append(el(doc,'h3','',PUBLIC_PACKAGE_NAME),el(doc,'p','',()=>t('permission.scope')));
-    const notice=el(doc,'p','gws-permission-notice',PERMISSION_NOTICE);notice.lang='en';notice.setAttribute('translate','no');
-    const website=el(doc,'a','gws-button',()=>t('permission.officialRules'));website.href='https://peginc.com/';website.target='_blank';website.rel='noopener noreferrer';
-    copy.append(notice,website);section.append(logo,copy);content.append(section);
+    const section = el(doc,'section','gws-package-about'), logo = el(doc,'img','gws-permission-logo');
+    logo.src = assets.url(OFFICIAL_LOGO); logo.alt = 'Savage Worlds Fan Product';
+    const copy = el(doc,'div','gws-package-about-copy');
+    copy.append(el(doc,'h3','',PUBLIC_PACKAGE_NAME));
+    const permission = el(doc,'p','gws-permission-notice',PERMISSION_NOTICE); permission.lang = 'en'; permission.setAttribute('translate','no');
+    const website = el(doc,'a','gws-button',()=>t('permission.officialRules')); website.href = 'https://peginc.com/'; website.target = '_blank'; website.rel = 'noopener noreferrer';
+    copy.append(permission,website); section.append(logo,copy); content.append(section);
     const previous = system.compatibility?.current;
     if (previous && previous.state !== 'absent') {
-      const migration = group('legacy.title');
+      const migration = el(doc,'section','gws-settings-group'), open = el(doc,'button','gws-button',()=>t('legacy.title')); open.type = 'button'; open.onclick = () => openLegacyMigration(context,system);
       migration.dataset.gwsLegacyMigration = '';
-      migration.append(el(doc,'p','gws-field-hint',()=>t(previous.active ? 'legacy.active' : previous.active === false ? 'legacy.inactive' : 'legacy.unknown')),
-        button('legacy.title',()=>openLegacyMigration(context,system)));
+      migration.append(el(doc,'p','',()=>t(previous.active ? 'legacy.active' : previous.active === false ? 'legacy.inactive' : 'legacy.unknown')),open);
       content.append(migration);
     }
   }
   function render() {
     content.replaceChildren();
-    for(const [id,node]of tabButtons)node.setAttribute('aria-selected',String(tab===id));
-    if(!system.settings.isGM)content.append(el(doc,'p','gws-readonly',()=>t('settings.readOnly')));
-    if(!catalog){content.append(el(doc,'p','',()=>t('common.loading')));return;}
-    if(tab==='decks')renderDecks();else if(tab==='rules')renderRules();else renderAbout();
-    if(busy)updateBusy(true);
+    for (const [id,node] of tabButtons) node.setAttribute('aria-selected',String(tab === id));
+    if (!catalog) {content.append(el(doc,'p','',()=>t('common.loading'))); return;}
+    if (tab === 'table') renderTable(); else renderAbout();
+    update();
   }
-  for(const [id,key]of [['decks','settings.decks'],['rules','settings.tableRules'],['about','permission.about']]){const node=button(key,()=>{tab=id;render();});node.setAttribute('role','tab');tabButtons.set(id,node);tabs.append(node);}tabs.setAttribute('role','tablist');
-  const unsubscribe=system.settings.subscribe(()=>{
-    if(!modal.isConnected || busy)return;
-    if(dirty){message('settings.externalChange');return;}
-    draft=base=system.settings.current;revision=system.settings.revision;
-    // A background refresh must not replace a focused text field or its selection.
-    if(!content.contains(doc.activeElement))render();
-  });
-  const unsubscribeLanguage=system.subscribeLanguage?.(()=>{
-    refreshTranslations(modal);for(const preview of previews)if(preview.isConnected)refreshTranslations(preview);
-  });
-  const unsubscribeCompatibility=system.compatibility?.subscribe(()=>{
-    if(modal.isConnected && !busy && tab==='about' && !content.contains(doc.activeElement))render();
-  });
-  modal.addEventListener('gravewright:sheet-flush',event=>event.detail?.waitUntil?.(work ?? Promise.resolve()));
-  modal.addEventListener('close',()=>{unsubscribe();unsubscribeLanguage?.();unsubscribeCompatibility?.();cancelImport?.abort();if(system.customization===modal)system.customization=null;},{once:true});
-  context.onDispose?.(()=>{unsubscribe();unsubscribeLanguage?.();unsubscribeCompatibility?.();modal.close(true);});
+  tabs.setAttribute('role','tablist'); bindTranslation(tabs,'aria-label',()=>t('settings.title'));
+  for (const [id,key] of [['table','settings.table'],['about','permission.about']]) {
+    const node = el(doc,'button','gws-tab',()=>t(key)); node.type = 'button'; node.setAttribute('role','tab'); node.dataset.gwsSettingsTab = id; node.onclick = () => {tab = id; render();}; tabButtons.set(id,node); tabs.append(node);
+  }
+  const releases = [system.settings.subscribe(() => {
+    if (!modal.isConnected || busy || system.settings.revision === revision) return;
+    // Another GM finished the first configuration.
+    if (setup) {modal.close(true); return;}
+    if (changed()) {conflict = true; message('settings.conflict'); update(); return;}
+    reset(); render();
+  }), system.subscribeLanguage?.(() => {
+    refreshTranslations(modal); for (const window of previews) if (window.isConnected) refreshTranslations(window);
+  }), system.compatibility?.subscribe(() => {if (modal.isConnected && !busy && tab === 'about' && !content.contains(doc.activeElement)) render();})];
+  const release = () => {for (const callback of releases) callback?.();};
+  modal.addEventListener('gravewright:sheet-flush',event => event.detail?.waitUntil?.(work ?? Promise.resolve()));
+  modal.addEventListener('close',() => {release(); cancelImport?.abort(); if (system.customization === modal) system.customization = null;},{once:true});
+  context.onDispose?.(() => {release(); modal.close(true);});
   render();
-  await run(async()=>{catalog=validateDeckCatalog(await assets.json('assets/action-decks/catalogue.json'));decks=(await api.cards.state()).decks;});
+  try {catalog = validateDeckCatalog(await assets.json('assets/action-decks/catalogue.json')); decks = (await api.cards.state()).decks; reset(); render();}
+  catch {message('settings.error');}
+  modal.setAttribute('aria-busy',String(busy));
+  if (setup) content.querySelector('[data-gws-save]')?.focus({preventScroll:true});
   return modal;
+}
+
+/** Open the first configuration once the table is ready and its entry window is closed. */
+export function openFirstSetup(context, system, {doc = globalThis.document, limit = 5000} = {}) {
+  if (!system.settings.isGM || system.settings.revision !== null) return () => {};
+  const started = Date.now(); let timer;
+  const stop = () => {clearTimeout(timer); context.signal.removeEventListener('abort',stop);};
+  context.signal.addEventListener('abort',stop,{once:true});
+  const attempt = () => {
+    if (context.signal.aborted || system.settings.revision !== null) return stop();
+    const entering = doc.querySelector('.entry-preferences-modal') || !doc.querySelector('[data-onboarding-ready=true]') && Date.now() - started < limit;
+    if (entering) {timer = setTimeout(attempt,250); return;}
+    stop(); void openCustomization(context,system,{setup:true}).catch(() => {});
+  };
+  attempt(); return stop;
 }

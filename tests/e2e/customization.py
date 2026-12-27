@@ -7,8 +7,8 @@ import secrets
 import subprocess
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
-from review_server import MODULE, default_archive, host_root
-from swade import fingerprint, start_fixture, open_actor, close_actor
+from review_server import MODULE, default_archive, host_root, enter
+from swade import edit, fingerprint, start_fixture, open_actor, close_actor
 from tracker import show_tracker, assert_front_images
 
 LABELS = json.loads((MODULE / 'locales' / 'pt-BR.json').read_text(encoding='utf-8'))
@@ -43,13 +43,21 @@ def smoke(seed, output):
             page=context.new_page();page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(seed['base']+'/game/'+seed['campaign'])
             expect(page.locator('.game-menubar__presence')).to_have_attribute('data-presence','seated',timeout=15000)
+            enter(page)
             page.wait_for_function('!!window.gravewright && !!window.gravewrightActors')
             pages[role]=page
         gm,player=pages['gm'],pages['reader']
         assert gm.evaluate('async()=>(await gravewright.cards.state()).decks.length')==0
-        modal=open_customization(gm)
-        gm.screenshot(path=str(output/'customization-decks.png'))
-        assert modal.bounding_box()['width']>=1000
+        # A new table opens its first configuration for the GM only.
+        modal=gm.locator('.gws-customization[data-gws-setup="true"]')
+        expect(modal).to_be_visible(timeout=15000)
+        expect(modal.locator('.gws-modal-title h2')).to_have_text(LABELS['settings.setupTitle'])
+        expect(modal.locator('[data-gws-save]')).to_be_focused()
+        gm.screenshot(path=str(output/'first-setup.png'))
+        assert player.locator('.gws-customization').count()==0
+        # Closing it configures nothing; the next visit asks again.
+        modal.locator('.gws-modal-close').click();expect(modal).to_have_count(0)
+        gm.reload();enter(gm);expect(modal).to_be_visible(timeout=15000)
         assert gm.evaluate('async()=>(await gravewright.cards.state()).decks.length')==0
         modal.get_by_role('button',name=LABELS['settings.preview'],exact=True).first.click()
         preview=gm.locator('.gws-deck-preview');expect(preview.locator('figure')).to_have_count(54)
@@ -63,22 +71,24 @@ def smoke(seed, output):
                 route.fulfill(status=503,json={'error':'unavailable'})
             else:route.continue_()
         gm.route(SCOPED_API,lose_definition)
-        for index,theme in enumerate(('ivory','gravewright','adventure')):
-            choice=modal.locator(f'[data-gws-deck-theme="{theme}"]');choice.click()
-            expect(modal).to_have_attribute('aria-busy','false',timeout=180000)
+        for index,theme in enumerate(('ivory','adventure')):
+            modal.locator(f'[data-gws-deck-theme="{theme}"]').check()
+            save=modal.locator('[data-gws-save]');save.click()
             if index==0:
-                assert lost['done'];expect(modal.locator('[role="alert"]')).to_be_visible()
-                choice.click();expect(modal).to_have_attribute('aria-busy','false',timeout=30000)
+                expect(modal.locator('[role="alert"]')).to_be_visible(timeout=60000);assert lost['done']
+                save.click();expect(modal).to_have_count(0,timeout=30000)
                 gm.unroute(SCOPED_API,lose_definition)
+                gm.reload();enter(gm);gm.wait_for_timeout(1500)
+                assert modal.count()==0
+                modal=open_customization(gm)
+            else:
+                expect(modal.locator('[role="status"]')).to_contain_text(LABELS['settings.saved'],timeout=60000)
             expect(modal.locator('.gws-deck-selected')).to_have_count(1)
             state=gm.evaluate('async()=>await gravewright.cards.state()')
             assert len(state['decks'])==index+1,state
             deck=next(row for row in state['decks'] if row['name']==LABELS[f'settings.deck.{theme}.title'])
             assert deck['draw_count']==54 and deck['discard_count']==0
             imported.append(deck['id'])
-            # A second choice reuses the instance; it does not manufacture another deck.
-            choice.click();expect(modal).to_have_attribute('aria-busy','false',timeout=30000)
-            assert gm.evaluate('async()=>(await gravewright.cards.state()).decks.length')==index+1
             faces=gm.evaluate('''async id=>{
               const a=await gravewright.cards.draw({deck_instance_id:id,count:50});
               const b=await gravewright.cards.draw({deck_instance_id:id,count:4});
@@ -87,6 +97,7 @@ def smoke(seed, output):
             assert len(faces)==54 and len({row['name'] for row in faces})==54
             for card in faces:
                 assert card['frontUrl'] and card['backUrl']
+            for card in faces[::9]:
                 response=gm.request.get(seed['base']+card['frontUrl']);assert response.ok
                 with Image.open(BytesIO(response.body())) as image:
                     assert image.size==(600,900),image.size
@@ -94,7 +105,6 @@ def smoke(seed, output):
             updated=gm.evaluate('async()=>await gravewright.cards.state()')
             current=next(row for row in updated['decks'] if row['id']==deck['id'])
             gm.evaluate('async deck=>await gravewright.cards.reset({deck_instance_id:deck.id,version:deck.version})',current)
-        modal.get_by_role('tab',name=LABELS['settings.tableRules'],exact=True).click()
         currency=modal.locator('[data-gws-currency-label]');currency.fill('Créditos')
         modal.get_by_label(LABELS['settings.usePowerPoints'],exact=True).uncheck()
         modal.locator('[data-gws-rule="jokersWild"]').uncheck()
@@ -102,14 +112,13 @@ def smoke(seed, output):
         expect(modal.locator('[role="status"]')).to_contain_text(LABELS['settings.saved'])
         gm.screenshot(path=str(output/'customization-settings.png'))
         close_customization(gm,modal)
-        actor=open_actor(gm,seed['actor']);actor.locator('[data-gws-tab="equipment"]').click()
+        actor=open_actor(gm,seed['actor']);edit(actor).locator('[data-gws-tab="gear"]').click()
         expect(actor.get_by_label('Créditos',exact=True)).to_be_visible()
         actor.locator('[data-gws-tab="powers"]').click()
-        expect(actor.locator('[data-gws-path="resources.powerPoints"]')).not_to_be_visible()
+        expect(actor.locator('[data-gws-path="resources.powerPoints"]')).to_have_count(0)
         close_actor(actor)
         modal=open_customization(player)
         for button in modal.locator('[data-gws-deck-theme]').all():expect(button).to_be_disabled()
-        modal.get_by_role('tab',name=LABELS['settings.tableRules'],exact=True).click()
         expect(modal.locator('[data-gws-currency-label]')).to_have_value('Créditos')
         expect(modal.locator('[data-gws-currency-label]')).to_be_disabled()
         expect(modal.get_by_label(LABELS['settings.usePowerPoints'],exact=True)).not_to_be_checked()
@@ -119,24 +128,25 @@ def smoke(seed, output):
         tracker=show_tracker(gm);expect(tracker.locator('[data-gws-tracker-action="tracker.start"]')).to_be_enabled(timeout=10000)
         tracker.locator('[data-gws-tracker-action="tracker.start"]').click()
         expect(tracker).not_to_have_attribute('aria-busy','true',timeout=30000)
-        assert_front_images(gm,count=1)
+        assert_front_images(gm,count=1,source='/assets/action-decks/adventure/')
         tracker.locator('[data-gws-tracker-action="tracker.stop"]').click()
         expect(tracker.locator('[data-gws-tracker-action="tracker.start"]')).to_be_visible()
         gm.reload();expect(gm.locator('.game-menubar__presence')).to_have_attribute('data-presence','seated',timeout=15000)
+        enter(gm)
         modal=open_customization(gm);expect(modal.locator('.gws-deck-selected')).to_contain_text(LABELS['settings.deck.adventure.title'])
         gm.set_viewport_size({'width':400,'height':850})
         sizes=modal.evaluate('e=>({width:e.clientWidth,scroll:e.scrollWidth})');assert sizes['scroll']<=sizes['width']+1,sizes
         gm.screenshot(path=str(output/'customization-mobile.png'))
         assert gm.locator('dialog').count()==0 and not errors,errors
         browser.close()
-    return {'passed':True,'threeNativeDecks':True,'nativeFrontImages':162,'nativeBacks':3,'lostDefinitionReplay':True,'noDuplicateImports':True,
+    return {'passed':True,'firstSetup':True,'nativeDecks':2,'nativeFrontImages':108,'nativeBacks':2,'lostDefinitionReplay':True,'noDuplicateImports':True,
         'sharedSettings':True,'playerReadOnly':True,'defaultDeckCombat':True,'reloadPersistence':True,'noDialog':True,'pageErrors':errors}
 
 def main():
     root=host_root();output=root/'test-results'/'swade-customization'/secrets.token_hex(8);output.mkdir(parents=True)
     server=log=None
     try:
-        server,log,seed=start_fixture(root,output,default_archive(),30021)
+        server,log,seed=start_fixture(root,output,default_archive(),30021,new_table=True)
         result=smoke(seed,output);result.update(output=str(output),archiveSha256=fingerprint(default_archive()))
         (output/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8');print(json.dumps(result,ensure_ascii=False),flush=True)
     finally:

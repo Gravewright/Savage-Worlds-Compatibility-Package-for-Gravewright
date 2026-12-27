@@ -57,7 +57,8 @@ def main():
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.expose_function('nativeDiceFacts', facts)
             page.goto(f'http://127.0.0.1:{server.server_port}/')
-            page.add_style_tag(path=str(source / 'styles.css'))
+            for style in ('styles.css', 'sheet.css'):
+                page.add_style_tag(path=str(source / style))
             page.add_style_tag(content='.ownership-modal-overlay{position:fixed;inset:0;display:grid;place-items:center;background:#0008}')
             result = page.evaluate(r"""async () => {
               const {mountActorSheet}=await import('/sheet.js');
@@ -73,6 +74,12 @@ def main():
               const until=async(predicate,label)=>{for(let i=0;i<200;i++){if(predicate())return;await tick();}throw Error('Timeout '+label);};
               const find=(scope,key)=>[...scope.querySelectorAll('button')].find(button=>button.textContent===t(key));
               const click=async(scope,key)=>{const button=find(scope,key);if(!button)throw Error('No button '+key);button.click();await until(()=>!button.isConnected||button.getAttribute('aria-busy')!=='true',key);return button;};
+              const editing=async(root,value=true)=>{const toggle=root.querySelector('[data-gws-edit-mode]');if((toggle.getAttribute('aria-pressed')==='true')!==value){toggle.click();await tick();}};
+              const actionsButton=root=>root.querySelector('.gws-action-menu');
+              const openMenu=async root=>{await editing(root,false);actionsButton(root).click();await until(()=>root.querySelector('.gws-menu'),'actions menu');return root.querySelector('.gws-menu');};
+              const settingsModal=async root=>{await editing(root);root.querySelector('[data-gws-settings]').click();await until(()=>document.querySelector('.gws-modal'),'character settings');return document.querySelector('.gws-modal');};
+              const reserve=root=>root.querySelector('[data-gws-path="resources.powerPoints"]');
+              const doc_key=(node,key)=>node.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
               let abort,wrapper,view,stats,scenario,failRoll,failSave,loseSave,holdRoll,mounted,settings;
               const receipts=new Map(),saveReceipts=new Map();
               async function setup({shaken=false,power=false,healing=false,device=false,canEdit=true,tableSettings={},ruleOverrides,points=10,currency='',woundCapacity,arcanePools=[],skillRows,encumbered=false,restrained=false}={}){
@@ -125,44 +132,42 @@ def main():
                 return root;
               }
               async function openCast(root){
-                await click(root,'sheet.powers');const row=root.querySelector('[data-entry-id=owned-power]');
-                const control=[...row.querySelectorAll('button')].find(button=>button.getAttribute('aria-label')===t('rules.roll'));
+                await editing(root,false);await click(root,'sheet.powers');const row=root.querySelector('[data-entry-id=owned-power]');
+                const control=row?.querySelector('.gws-line-name');
                 if(!control)throw Error('Missing native power activation action');control.click();await until(()=>document.querySelector('.gws-modal'),'power modal');return document.querySelector('.gws-modal');
               }
               async function openAction(root,key){
-                await click(root.querySelector('.gws-actionbar'),'common.actions');
-                const menu=document.querySelector('.gws-modal');
-                if(!menu)throw Error('Actions did not open a native modal');
-                await click(menu,key);
-                if(key!=='rules.fatigueGain')await until(()=>document.querySelector('.gws-modal')&&document.querySelector('.gws-modal')!==menu,'open '+key);
+                const menu=await openMenu(root);await click(menu,key);
+                if(key!=='rules.fatigueGain')await until(()=>document.querySelector('.gws-modal'),'open '+key);
                 return document.querySelector('.gws-modal');
               }
               let root=await setup({woundCapacity:5});
               const authoredSkills=['Zebra','Ñandú','Nube','Águia 10','Águia 2','Nandú'].map((name,index)=>({id:'skill-'+index,type:'skill',name,data:{...createItemSheet('skill'),die:8,modifier:1,attribute:'smarts'}}));
               root=await setup({skillRows:authoredSkills,encumbered:true});
-              const visibleSkills=()=>[...root.querySelectorAll('.gws-table-skills tbody [data-entry-id]')].map(row=>row.querySelector('.gws-link').textContent);
+              const visibleSkills=()=>[...root.querySelectorAll('.gws-skill-edit')].map(row=>row.querySelector('.gws-skill-name').textContent);
+              if([...root.querySelectorAll('.gws-skill[data-entry-id] span')].map(node=>node.textContent).join('|')!=='Águia 2|Águia 10|Ñandú|Nandú|Nube|Zebra')throw Error('Play mode does not list the skills in order');
+              await editing(root);
               if(visibleSkills().join('|')!=='Águia 2|Águia 10|Ñandú|Nandú|Nube|Zebra'||stats.saves)throw Error('Skill display is not alphabetical or sorting saved actor data');
               for(const locale of ['en','pt-BR']){changeLanguage(locale);for(const width of [390,320]){
-                wrapper.style.width=width+'px';await tick();const skillsTable=root.querySelector('.gws-table-skills'),tableBox=skillsTable.getBoundingClientRect();
+                wrapper.style.width=width+'px';await tick();const skillsTable=root.querySelector('.gws-skills'),tableBox=skillsTable.getBoundingClientRect();
                 if(skillsTable.scrollWidth>skillsTable.clientWidth+1)throw Error('Narrow skill list requires horizontal scrolling at '+width);
-                for(const row of skillsTable.querySelectorAll('[data-entry-id]')){if(row.querySelector('.gws-entry-actions').getBoundingClientRect().height>40)throw Error('Narrow skill row stacks its three actions vertically');for(const control of row.querySelectorAll('input,select,button')){
+                for(const row of skillsTable.querySelectorAll('[data-entry-id]')){for(const control of row.querySelectorAll('input,select,button')){
                   const box=control.getBoundingClientRect();if(box.width<1||box.left<tableBox.left-1||box.right>tableBox.right+1)throw Error('Narrow skill control is clipped at '+width+': '+control.getAttribute('aria-label'));
                 }}
-                if([...skillsTable.querySelectorAll('.gws-skill-field-label')].some(label=>!label.getClientRects().length||label.scrollWidth>label.clientWidth+1))throw Error('Narrow skill list has unlabeled or clipped fields at '+width+' in '+locale);
               }}wrapper.style.width='';changeLanguage('en');
-              const linkedAttribute=root.querySelector('[data-gws-skill-attribute="skill-0"]');linkedAttribute.value='agility';linkedAttribute.focus();linkedAttribute.dispatchEvent(new Event('change',{bubbles:true}));await mounted.flush();
+              let linkedAttribute=root.querySelector('[data-gws-skill-attribute="skill-0"]');linkedAttribute.value='agility';linkedAttribute.focus();linkedAttribute.dispatchEvent(new Event('change',{bubbles:true}));await mounted.flush();
               if(view.data.skills.map(row=>row.name).join('|')!==authoredSkills.map(row=>row.name).join('|')||view.data.skills[0].data.attribute!=='agility'||view.data.skills[0].data.die!==8||view.data.skills[0].data.modifier!==1||document.activeElement!==linkedAttribute)throw Error('Linked attribute edit changed the die, modifier, stored order or keyboard focus');
-              const sortSaveCount=stats.saves;changeLanguage('es');
+              const sortSaveCount=stats.saves;changeLanguage('es');linkedAttribute=root.querySelector('[data-gws-skill-attribute="skill-0"]');
               if(visibleSkills().join('|')!=='Águia 2|Águia 10|Nandú|Nube|Ñandú|Zebra'||stats.saves!==sortSaveCount||document.activeElement!==linkedAttribute||linkedAttribute.value!=='agility'||linkedAttribute.options[1].textContent!==t('attribute.agility'))throw Error('Locale sorting lost focus/linked attribute or wrote actor data');
-              const skillRow=root.querySelector('[data-entry-id="skill-0"]');skillRow.querySelector('[aria-label="'+t('rules.roll')+'"]').click();await until(()=>document.querySelector('.gws-rule-modal'),'linked skill roll');
+              await editing(root,false);root.querySelector('.gws-skill[data-entry-id="skill-0"]').click();await until(()=>document.querySelector('.gws-rule-modal'),'linked skill roll');
               let skillModal=document.querySelector('.gws-rule-modal');find(skillModal,'rules.roll').focus();await click(skillModal,'rules.roll');
               if(document.activeElement!==find(skillModal,'rules.rerollBenny'))throw Error('Completed skill roll did not move focus from hidden Roll to its enabled reroll action');
               if(!stats.rollExpressions[0].includes('d8')||!stats.rollExpressions[0].endsWith('-1')||view.data.skills[0].data.die!==8)throw Error('Skill roll used its stale attribute or replaced its independent skill die');await skillModal.close();
-              const relinkedAttribute=root.querySelector('[data-gws-skill-attribute="skill-0"]');relinkedAttribute.value='smarts';relinkedAttribute.dispatchEvent(new Event('change',{bubbles:true}));await mounted.flush();
-              root.querySelector('[data-entry-id="skill-0"] [aria-label="'+t('rules.roll')+'"]').click();await until(()=>document.querySelector('.gws-rule-modal'),'relinked skill roll');skillModal=document.querySelector('.gws-rule-modal');await click(skillModal,'rules.roll');
+              await editing(root);const relinkedAttribute=root.querySelector('[data-gws-skill-attribute="skill-0"]');relinkedAttribute.value='smarts';relinkedAttribute.dispatchEvent(new Event('change',{bubbles:true}));await mounted.flush();
+              await editing(root,false);root.querySelector('.gws-skill[data-entry-id="skill-0"]').click();await until(()=>document.querySelector('.gws-rule-modal'),'relinked skill roll');skillModal=document.querySelector('.gws-rule-modal');await click(skillModal,'rules.roll');
               if(!stats.rollExpressions.at(-1).endsWith('+1'))throw Error('Changing linked attribute did not remove the existing Agility encumbrance penalty');await skillModal.close();changeLanguage('en');
               root=await setup({skillRows:authoredSkills,canEdit:false});
-              if([...root.querySelectorAll('[data-gws-skill-attribute]')].some(control=>!control.disabled))throw Error('Read-only sheet exposes an editable skill attribute selector');
+              if(root.querySelector('[data-gws-edit-mode],[data-gws-skill-attribute],input')||[...root.querySelectorAll('.gws-skill')].some(control=>!control.disabled))throw Error('Read-only sheet exposes an editable skill attribute selector');
               const athleticsSkills=authoredSkills.map(row=>({...row,data:{...row.data,role:'athletics'}}));
               root=await setup({skillRows:athleticsSkills,restrained:true});await click(root,'rules.escape');
               const escapeModal=document.querySelector('.gws-rule-modal'),escapeTrait=escapeModal.querySelector('[data-gws-rule=trait]');
@@ -171,12 +176,12 @@ def main():
               if(escapeTrait.options[0].value!=='strength'||escapeTrait.options[0].textContent!==t('attribute.strength')||[...escapeTrait.options].slice(1).map(option=>option.textContent).join('|')!=='Águia 2|Águia 10|Nandú|Nube|Ñandú|Zebra'||escapeTrait.value!=='skill-2'||document.activeElement!==escapeTrait||stats.saves!==escapeSaves)throw Error('Translated Escape did not keep Strength fixed and alphabetize only skills while preserving focus');
               await click(escapeModal,'rules.roll');if(!stats.rollExpressions[0].includes('d8')||!stats.rollExpressions[0].endsWith('+1'))throw Error('Translated Escape rolled another trait after sorting');await escapeModal.close();changeLanguage('en');
               root=await setup({woundCapacity:5});
-              const pips=key=>[...root.querySelectorAll('[data-resource='+key+'] .gws-pip')];
-              if(root.querySelector('.gws-brand')||!root.querySelector('.gws-name input'))throw Error('Actor identity still includes the system brand or lacks its editable name');
-              if(pips('wounds').map(control=>control.textContent).join()!=='−1,−2,−3,−3,−3'||pips('fatigue').map(control=>control.textContent).join()!=='−1,−2')throw Error('Resource controls do not show their penalty levels');
-              if(pips('wounds').some((control,index)=>control.getAttribute('aria-label')!==t('resource.wounds')+' '+(index+1)||control.getAttribute('aria-pressed')!=='false'))throw Error('Wound controls lost their actual level or initial state');
+              const pips=key=>[...root.querySelectorAll('[data-gws-vital='+key+'] .gws-pip')];
+              if(root.querySelector('.gws-banner h2').textContent!==view.name)throw Error('Actor identity lacks its name');await editing(root);if(!root.querySelector('.gws-name input'))throw Error('Edit mode lacks the editable name');await editing(root,false);
+              if(pips('wounds').map(control=>control.title.split(' · ')[1]).join()!=='−1,−2,−3,−3,−3'||pips('fatigue').map(control=>control.title.split(' · ')[1]).join()!=='−1,−2')throw Error('Resource controls do not show their penalty levels');
+              if(pips('wounds').some((control,index)=>!control.getAttribute('aria-label').startsWith(t('resource.wounds')+' '+(index+1))||control.getAttribute('aria-pressed')!=='false'))throw Error('Wound controls lost their actual level or initial state');
               pips('wounds')[3].click();await mounted.flush();
-              if(view.data.resources.wounds!==4||pips('wounds').filter(control=>control.getAttribute('aria-pressed')==='true').length!==4||pips('wounds')[3].textContent!=='−3')throw Error('Capped wound penalty label changed the selected wound level');
+              if(view.data.resources.wounds!==4||pips('wounds').filter(control=>control.getAttribute('aria-pressed')==='true').length!==4||!pips('wounds')[3].title.endsWith('−3'))throw Error('Capped wound penalty label changed the selected wound level');
               pips('wounds')[3].click();await mounted.flush();
               if(view.data.resources.wounds!==3||pips('wounds').filter(control=>control.getAttribute('aria-pressed')==='true').length!==3)throw Error('Clicking the active wound level did not remove its last wound');
               pips('fatigue')[1].click();await mounted.flush();
@@ -184,43 +189,38 @@ def main():
               pips('fatigue')[1].click();await mounted.flush();
               if(view.data.resources.fatigue!==1||pips('fatigue').filter(control=>control.getAttribute('aria-pressed')==='true').length!==1)throw Error('Clicking active fatigue did not remove its last level');
               root=await setup({device:true});
-              const toolbar=root.querySelector('.gws-actionbar'),toolbarButtons=[...toolbar.querySelectorAll('button')];
-              const toolbarKeys=['rules.traitRoll','rules.receiveDamage','common.actions'];
-              if(toolbarButtons.length!==3||toolbarButtons.some((button,index)=>button.textContent!==t(toolbarKeys[index])))throw Error('Toolbar does not prioritize trait, damage and the secondary actions entry');
-              if(toolbarButtons[2].getAttribute('aria-haspopup')!=='dialog')throw Error('Actions does not announce its native modal');
-              const traitStyle=getComputedStyle(toolbarButtons[0]),damageStyle=getComputedStyle(toolbarButtons[1]),menuStyle=getComputedStyle(toolbarButtons[2]);
-              if(traitStyle.backgroundColor===menuStyle.backgroundColor||damageStyle.color===menuStyle.color)throw Error('Toolbar actions have no visible primary or damage distinction');
-              toolbarButtons[2].focus();await click(toolbar,'common.actions');
-              let menu=document.querySelector('.gws-modal');
+              await editing(root,false);
+              if(root.querySelector('[data-gws-action=trait]').textContent!==t('rules.traitRoll')||root.querySelector('[data-gws-action=damage]').textContent!==t('rules.receiveDamage')||actionsButton(root).textContent!==t('common.actions'))throw Error('Banner does not offer trait, damage and the other actions');
+              if(actionsButton(root).getAttribute('aria-haspopup')!=='menu')throw Error('Actions does not announce its menu');
+              actionsButton(root).focus();let menu=await openMenu(root);
               const menuKeys=['rules.runningRoll','rules.rest','rules.fatigueGain','target.support','target.test','target.heal','target.stabilize','rules.recover.natural','rules.deviceAdjustments'];
-              if(menuKeys.some(key=>!find(menu,key)||find(menu,key).disabled))throw Error('An existing action is missing or inaccessible in the secondary actions modal');
+              if(menuKeys.some(key=>!find(menu,key)||find(menu,key).disabled))throw Error('An existing action is missing or inaccessible in the actions menu');
               const actionSaveCount=stats.saves;
-              changeLanguage('pt-BR');
-              if(menu.querySelector('h2').textContent!==t('common.actions')||toolbarButtons.some((button,index)=>button.textContent!==t(toolbarKeys[index]))||menuKeys.some(key=>!find(menu,key))||stats.saves!==actionSaveCount)throw Error('Open action menu did not translate without changing actor data');
-              window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
-              await until(()=>!menu.isConnected,'actions Escape close');
-              if(document.activeElement!==find(root.querySelector('.gws-actionbar'),'common.actions'))throw Error('Closing actions did not return keyboard focus to its entry: '+document.activeElement?.outerHTML);
-              changeLanguage('en');
+              doc_key(menu,'Escape');await until(()=>!menu.isConnected,'actions Escape close');
+              if(document.activeElement!==actionsButton(root))throw Error('Closing actions did not return keyboard focus to its entry: '+document.activeElement?.outerHTML);
+              changeLanguage('pt-BR');menu=await openMenu(root);
+              if(menuKeys.some(key=>!find(menu,key))||stats.saves!==actionSaveCount)throw Error('Actions menu did not translate without changing actor data');
+              doc_key(menu,'Escape');changeLanguage('en');
               for(const [key,target]of [['target.support','support'],['target.test','test'],['target.heal','heal'],['target.stabilize','stabilize']]){
                 const opened=await openAction(root,key);
                 await until(()=>document.querySelector('[data-gws-target-action="'+target+'"]'),'secondary '+target);
                 if(document.querySelectorAll('.gws-modal').length!==1||opened?.dataset.gwsTargetAction!==target)throw Error('Secondary target action retained its actions modal');
                 await opened.close();await until(()=>!opened.isConnected,'close secondary '+target);
-                if(document.activeElement!==find(root.querySelector('.gws-actionbar'),'common.actions'))throw Error('Closing secondary '+target+' did not return focus to Actions');
+                if(document.activeElement!==actionsButton(root))throw Error('Closing secondary '+target+' did not return focus to Actions');
               }
               for(const key of ['rules.runningRoll','rules.rest','rules.recover.natural','rules.deviceAdjustments']){
                 const opened=await openAction(root,key);
                 if(!opened||document.querySelectorAll('.gws-modal').length!==1||opened.querySelector('h2').textContent!==t(key))throw Error('Secondary action did not replace the actions modal: '+key);
                 await opened.close();await until(()=>!opened.isConnected,'close '+key);
-                if(document.activeElement!==find(root.querySelector('.gws-actionbar'),'common.actions'))throw Error('Closing secondary '+key+' did not return focus to Actions');
+                if(document.activeElement!==actionsButton(root))throw Error('Closing secondary '+key+' did not return focus to Actions');
               }
               if(stats.saves||stats.rollCalls)throw Error('Opening secondary actions performed a rule action');
               await openAction(root,'rules.fatigueGain');
               await until(()=>view.data.resources.fatigue===1,'fatigue from secondary actions');
               if(stats.successfulSaves!==1||document.querySelector('.gws-modal'))throw Error('Secondary fatigue action did not close and persist exactly once');
               root=await setup({canEdit:false});
-              const readOnlyActions=[...root.querySelectorAll('.gws-actionbar button')];
-              if(readOnlyActions.length!==3||readOnlyActions.some(control=>!control.disabled))throw Error('Read-only actors expose an enabled toolbar action');
+              const readOnlyActions=[...root.querySelectorAll('.gws-banner-actions button')];
+              if(readOnlyActions.length)throw Error('Read-only actors expose an enabled toolbar action');
               for(const control of readOnlyActions)control.click();
               for(const control of [...pips('wounds'),...pips('fatigue')]){if(!control.disabled)throw Error('Read-only actor exposes enabled resource controls');control.click();}
               root.querySelector('[data-attribute=agility] .gws-die').click();await tick();
@@ -265,17 +265,17 @@ def main():
               await click(modal,'rules.apply');
               if(view.data.resources.powerPoints!==9||view.data.resources.fatigue!==1||view.data.resources.bennies!==3)throw Error('Shorting failure did not apply exact critical activation cost');
               await modal.close();
-              root=await setup({healing:true});await click(root,'common.actions');modal=document.querySelector('.gws-modal');await click(modal,'target.heal');
+              root=await setup({healing:true});await openAction(root,'target.heal');
               await until(()=>document.querySelector('[data-gws-target-action=heal] [data-gws-target-key]'),'own healing picker');modal=document.querySelector('[data-gws-target-action=heal]');
               for(const key of ['goldenHourConfirm','healingAttemptConfirm','kitAvailable'])modal.querySelector('[data-gws-target-option='+key+']').checked=true;
               await click(modal.querySelector('[data-gws-target-key="actor:actor"]'),'target.select');
               await until(()=>document.querySelector('.gws-modal:not([data-gws-target-action])'),'own healing roll');modal=document.querySelector('.gws-modal');
               await click(modal,'rules.roll');await click(modal,'rules.apply');
-              if(view.data.resources.wounds!==2||root.querySelectorAll('[data-resource=wounds] [aria-pressed=true]').length!==2||stats.successfulSaves!==1)throw Error('Targeting own actor did not hydrate the displayed sheet without another save: '+JSON.stringify({wounds:view.data.resources.wounds,pips:root.querySelectorAll('[data-resource=wounds] [aria-pressed=true]').length,saves:stats.successfulSaves,result:modal.querySelector('.gws-rule-result')?.textContent,error:modal.querySelector('.gws-notice:not([hidden])')?.textContent}));
-              await modal.close();const concept=root.querySelector('[data-gws-path="identity.concept"]');concept.value='After directed healing';concept.dispatchEvent(new Event('input',{bubbles:true}));
-              await click(root,'sheet.notes');
+              if(view.data.resources.wounds!==2||root.querySelectorAll('[data-gws-vital=wounds] [aria-pressed=true]').length!==2||stats.successfulSaves!==1)throw Error('Targeting own actor did not hydrate the displayed sheet without another save: '+JSON.stringify({wounds:view.data.resources.wounds,pips:root.querySelectorAll('[data-gws-vital=wounds] [aria-pressed=true]').length,saves:stats.successfulSaves,result:modal.querySelector('.gws-rule-result')?.textContent,error:modal.querySelector('.gws-notice:not([hidden])')?.textContent}));
+              await modal.close();await editing(root);const concept=root.querySelector('[data-gws-path="identity.concept"]');concept.value='After directed healing';concept.dispatchEvent(new Event('input',{bubbles:true}));
+              await mounted.flush();
               if(view.data.resources.wounds!==2||view.data.identity.concept!=='After directed healing'||stats.successfulSaves!==2||stats.payloads.at(-1).version!==2)throw Error('Own target rehydration retained a stale revision or restored old wounds');
-              root=await setup({device:true});await click(root,'common.actions');modal=document.querySelector('.gws-modal');await click(modal,'rules.deviceAdjustments');
+              root=await setup({device:true});await openAction(root,'rules.deviceAdjustments');
               await until(()=>document.querySelector('[data-gws-rule=physicalContact]'),'device transfer modal');modal=document.querySelector('.gws-modal');
               modal.querySelector('[data-gws-rule=transferAmount]').value='2';await click(modal,'rules.transferToDevice');
               if(stats.saves||view.data.resources.powerPoints!==10||modal.querySelector('.gws-notice:not([hidden])')?.textContent!==t('rules.physicalContactRequired'))throw Error('Device transfer bypassed physical contact');
@@ -284,9 +284,9 @@ def main():
               if(view.data.resources.powerPoints!==8||ownedDevice.data.powerPoints!==2||ownedDevice.data.allocatedPowerPoints!==2)throw Error('Device save-response retry repeated transfer');
               if(stats.saveIds[0]!==stats.saveIds[1]||JSON.stringify(stats.payloads[0])!==JSON.stringify(stats.payloads[1]))throw Error('Device retry changed committed receipt or snapshot');
               if(!find(modal,'rules.transferToDevice').disabled||!find(modal,'rules.transferFromDevice').disabled||!modal.querySelector('[data-gws-rule=transferAmount]').disabled)throw Error('Completed device transfer remains editable');
-              await modal.close();await click(root,'sheet.equipment');
-              const deviceRow=root.querySelector('[data-entry-id=owned-device]'),edit=[...deviceRow.querySelectorAll('button')].find(control=>control.getAttribute('aria-label')===t('common.edit'));edit.click();
-              await until(()=>document.querySelector('.gws-item-editor'),'owned device editor');modal=document.querySelector('.gws-modal');await click(modal,'item.details');
+              await modal.close();await editing(root);await click(root,'sheet.equipment');
+              root.querySelector('[data-entry-id=owned-device] .gws-line-name').click();
+              await until(()=>document.querySelector('.gws-item-editor'),'owned device editor');modal=document.querySelector('.gws-modal');
               const bind=modal.querySelector('.gws-device-powers input[type=checkbox]'),deviceSkill=modal.querySelector('.gws-item-rules select[data-gws-item-field=skillId]');
               if(!bind||!deviceSkill||![...deviceSkill.options].some(option=>option.value==='owned-skill'))throw Error('Owned device lacks actual power/skill bindings');
               bind.checked=true;bind.dispatchEvent(new Event('change',{bubbles:true}));deviceSkill.value='owned-skill';deviceSkill.dispatchEvent(new Event('change',{bubbles:true}));await modal.close();
@@ -296,7 +296,7 @@ def main():
               if(![...devicePool.options].some(option=>option.value==='device:owned-device'))throw Error('Bound device not available to its owned power');devicePool.value='device:owned-device';
               await click(modal,'rules.roll');await click(modal,'rules.apply');
               if(!stats.rollExpressions.at(-1).includes('d8')||view.data.resources.powerPoints!==8||view.data.inventory[0].data.powerPoints!==0||view.data.activePowers.at(-1).poolId!=='device:owned-device')throw Error('Owned device binding did not resolve activation skill or its separate PP');await modal.close();
-              root=await setup();let draftConcept=root.querySelector('[data-gws-path="identity.concept"]');draftConcept.value='First committed snapshot';draftConcept.dispatchEvent(new Event('input',{bubbles:true}));
+              root=await setup();await editing(root);let draftConcept=root.querySelector('[data-gws-path="identity.concept"]');draftConcept.value='First committed snapshot';draftConcept.dispatchEvent(new Event('input',{bubbles:true}));
               loseSave=true;await mounted.flush().catch(()=>{});
               if(view.data.identity.concept!=='First committed snapshot'||stats.successfulSaves!==1)throw Error('Lost-response fixture did not commit its initial save');
               draftConcept=root.querySelector('[data-gws-path="identity.concept"]');draftConcept.value='New local edit after lost response';draftConcept.dispatchEvent(new Event('input',{bubbles:true}));await mounted.flush();
@@ -304,7 +304,7 @@ def main():
               if(view.data.identity.concept!=='New local edit after lost response'||view.version!==3||stats.payloads.at(-1).version!==2||stats.saveIds[2]===stats.saveIds[1])throw Error('Autosave retry lost a later edit or used stale revision');
               root=await setup({power:true,device:true,currency:'17.5',arcanePools:[{id:'alternate',name:'User reserve',current:3,max:8,skillId:'owned-skill'}],
                 tableSettings:{currency:{enabled:true,label:'Credits'},rules:{noPowerPoints:true,woundCap:false}}});
-              await click(root,'sheet.equipment');
+              await editing(root);await click(root,'sheet.equipment');
               let money=root.querySelector('[data-gws-path="resources.currency"]');
               if(money.value!=='17.5'||money.getAttribute('aria-label')!=='Credits')throw Error('Table currency label changed its actor balance');
               settings.update({...settings.current,currency:{enabled:false,label:'Credits'}});
@@ -313,7 +313,7 @@ def main():
               settings.update({...settings.current,currency:{enabled:true,label:'Coins'}});
               await until(()=>root.querySelector('[data-gws-path="resources.currency"]')?.getAttribute('aria-label')==='Coins','rename currency');
               if(root.querySelector('[data-gws-path="resources.currency"]').value!=='17.5'||stats.saves)throw Error('Re-enabling currency changed saved balance');
-              await click(root,'sheet.overview');
+              await click(root,'sheet.main');
               let pendingConcept=root.querySelector('[data-gws-path="identity.concept"]');pendingConcept.value='Unsaved local edit';pendingConcept.focus();pendingConcept.setSelectionRange(4,9);pendingConcept.dispatchEvent(new Event('input',{bubbles:true}));
               settings.update({...settings.current,currency:{enabled:false,label:'Coins'}});
               await until(()=>stats.successfulSaves===1&&!root.querySelector('.gws-save-status[data-state=waiting]'),'settings refresh preserves dirty draft');
@@ -325,28 +325,28 @@ def main():
               if(!find(modal,'rules.recoverPP').hidden||!find(modal,'rules.recoverPP').disabled||!find(modal,'rules.recoverPPBenny').hidden||!find(modal,'rules.recoverPPBenny').disabled||!modal.querySelector('[data-gws-rule=pool]').closest('label').hidden)throw Error('No PP rest exposes spending or recovery controls');
               const noPPSaves=stats.saves;find(modal,'rules.recoverPPBenny').click();await tick();
               if(stats.saves!==noPPSaves||view.data.resources.bennies!==3||view.data.resources.powerPoints!==10)throw Error('No PP rest spent a Benny or altered the saved reserve');await modal.close();
-              await click(root,'common.actions');modal=document.querySelector('.gws-modal');if(find(modal,'rules.deviceAdjustments'))throw Error('No PP exposes device transfers');await modal.close();
+              menu=await openMenu(root);if(find(menu,'rules.deviceAdjustments'))throw Error('No PP exposes device transfers');doc_key(menu,'Escape');
               modal=await openCast(root);
-              if(!root.querySelector('[data-gws-path="resources.powerPoints"]').closest('section').hidden||!root.querySelector('.gws-pool-list').closest('section').hidden||!find(root.querySelector('.gws-powers'),'rules.rest').hidden)throw Error('No PP exposes personal reserve controls');
+              if(root.querySelector('.gws-pools,.gws-meter'))throw Error('No PP exposes personal reserve controls');
               if(!modal.querySelector('[data-gws-rule=pool]').closest('label').hidden||!modal.querySelector('[data-gws-rule=shorting]').closest('label').hidden||modal.querySelector('[data-gws-rule=prepared]').closest('label').hidden)throw Error('No PP cast has incorrect contextual fields');
               modal.querySelector('[data-gws-rule=trait]').value='owned-skill';modal.querySelector('[data-gws-rule=prepared]').checked=true;
               await click(modal,'rules.roll');await click(modal,'rules.apply');await modal.close();
               await click(root,'rules.maintain');
               if(view.data.resources.powerPoints!==10||view.data.resources.bennies!==3||view.data.arcanePools[0].current!==3||view.data.activePowers[0].remainingRounds!==null||Object.hasOwn(view.data.rules||{},'noPowerPoints'))throw Error('Inherited No PP casting or maintenance corrupted saved reserves or overrides');
-              await click(root.querySelector('.gws-footer'),'rules.characterSettings');modal=document.querySelector('.gws-modal');
+              modal=await settingsModal(root);
               let noPPChoice=modal.querySelector('[data-gws-path="rules.noPowerPoints"]');
               if(noPPChoice.tagName!=='SELECT'||noPPChoice.value!=='inherit')throw Error('Missing tri-state inheritance selector');
               noPPChoice.value='false';noPPChoice.dispatchEvent(new Event('change',{bubbles:true}));await modal.close();
-              if(view.data.rules.noPowerPoints!==false||root.querySelector('[data-gws-path="resources.powerPoints"]').closest('section').hidden)throw Error('Explicit false override was coerced or ignored');
+              if(view.data.rules.noPowerPoints!==false||!reserve(root))throw Error('Explicit false override was coerced or ignored');
               modal=await openCast(root);modal.querySelector('[data-gws-rule=trait]').value='owned-skill';await click(modal,'rules.roll');await click(modal,'rules.apply');await modal.close();
               if(view.data.resources.powerPoints!==8)throw Error('False override did not restore normal power costs');
-              await click(root.querySelector('.gws-footer'),'rules.characterSettings');modal=document.querySelector('.gws-modal');noPPChoice=modal.querySelector('[data-gws-path="rules.noPowerPoints"]');
+              modal=await settingsModal(root);noPPChoice=modal.querySelector('[data-gws-path="rules.noPowerPoints"]');
               noPPChoice.value='true';noPPChoice.dispatchEvent(new Event('change',{bubbles:true}));await modal.close();if(view.data.rules.noPowerPoints!==true)throw Error('True rule override was serialized as a string');
-              await click(root.querySelector('.gws-footer'),'rules.characterSettings');modal=document.querySelector('.gws-modal');noPPChoice=modal.querySelector('[data-gws-path="rules.noPowerPoints"]');
+              modal=await settingsModal(root);noPPChoice=modal.querySelector('[data-gws-path="rules.noPowerPoints"]');
               noPPChoice.value='inherit';noPPChoice.dispatchEvent(new Event('change',{bubbles:true}));await modal.close();
-              if(Object.hasOwn(view.data.rules,'noPowerPoints')||!root.querySelector('[data-gws-path="resources.powerPoints"]').closest('section').hidden||view.data.powers[0].data.powerPoints!==2)throw Error('Returning to inheritance kept a local override or erased the power cost');
+              if(Object.hasOwn(view.data.rules,'noPowerPoints')||reserve(root)||view.data.powers[0].data.powerPoints!==2)throw Error('Returning to inheritance kept a local override or erased the power cost');
               const beforeSettingsSaves=stats.saves;settings.update({...settings.current,rules:{noPowerPoints:false,woundCap:false}});
-              await until(()=>!root.querySelector('[data-gws-path="resources.powerPoints"]').closest('section').hidden,'live rule refresh');
+              await until(()=>reserve(root),'live rule refresh');
               if(stats.saves!==beforeSettingsSaves||view.data.resources.powerPoints!==8||view.data.resources.currency!=='17.5'||view.data.arcanePools[0].current!==3)throw Error('Live rule refresh rewrote actor resources');
               abort.abort();if(settings.listeners.size)throw Error('Sheet retained its settings subscription after disposal');
               root=await setup({power:true,points:4});modal=await openAction(root,'rules.rest');
@@ -358,10 +358,10 @@ def main():
               await click(modal,'rules.applyDamage');
               if(view.data.resources.wounds!==4||Object.hasOwn(view.data.rules||{},'woundCap'))throw Error('Table wound cap did not apply without an actor override');await modal.close();
               root=await setup();
-              const localizedConcept=root.querySelector('[data-gws-path="identity.concept"]');localizedConcept.value='Spirit';localizedConcept.dispatchEvent(new Event('input',{bubbles:true}));localizedConcept.focus();localizedConcept.setSelectionRange(1,4);
-              const resourceIcon=root.querySelector('.gws-resource-label svg'),languageSaveCount=stats.saves;
-              changeLanguage('pt-BR');
-              if(root.querySelector('[data-gws-tab=overview]').textContent!==t('sheet.overview')||root.querySelector('[data-gws-path="identity.concept"]')!==localizedConcept||localizedConcept.value!=='Spirit'||document.activeElement!==localizedConcept||localizedConcept.selectionStart!==1||localizedConcept.selectionEnd!==4||!resourceIcon.isConnected||stats.saves!==languageSaveCount)throw Error('Language change lost actor draft, input focus, icon or caused a write');
+              await editing(root);let localizedConcept=root.querySelector('[data-gws-path="identity.concept"]');localizedConcept.value='Spirit';localizedConcept.dispatchEvent(new Event('input',{bubbles:true}));localizedConcept.focus();localizedConcept.setSelectionRange(1,4);
+              const languageSaveCount=stats.saves;
+              changeLanguage('pt-BR');localizedConcept=root.querySelector('[data-gws-path="identity.concept"]');
+              if(root.querySelector('[data-gws-tab=main]').textContent!==t('sheet.main')||localizedConcept.value!=='Spirit'||document.activeElement!==localizedConcept||localizedConcept.selectionStart!==1||localizedConcept.selectionEnd!==4||stats.saves!==languageSaveCount)throw Error('Language change lost actor draft, input focus, icon or caused a write');
               await mounted.flush();root.querySelector('[data-attribute=agility] .gws-die').click();await until(()=>document.querySelector('.gws-rule-grid'),'translated pending modal');modal=document.querySelector('.gws-modal');
               const difficulty=modal.querySelector('[data-gws-rule=target]');difficulty.value='7';difficulty.focus();holdRoll={promise:new Promise(resolve=>release=resolve)};
               find(modal,'rules.roll').click();await until(()=>stats.rollCalls===1,'language roll pending');const rollBefore=stats.rollCalls,saveBefore=stats.saves,pendingFocus=document.activeElement;
@@ -371,10 +371,10 @@ def main():
               release();await until(()=>!find(modal,'rules.roll').getAttribute('aria-busy'),'translated pending completion');
               if(document.activeElement!==find(modal,'common.done'))throw Error('Completed action stole focus from another control already chosen while the roll was pending');
               const completedSpanish=modal.querySelector('.gws-rule-result').textContent;changeLanguage('en');if(modal.querySelector('.gws-rule-result').textContent===completedSpanish)throw Error('Completed outcome did not translate');await modal.close();
-              root=await setup({device:true});await click(root,'sheet.equipment');
-              root.querySelector('[data-entry-id=owned-device] [aria-label="'+t('common.edit')+'"]').click();await until(()=>document.querySelector('.gws-item-editor'),'translated owned item');modal=document.querySelector('.gws-modal');
-              const ownedDescription=modal.querySelector('[data-gws-item-field=description]');ownedDescription.value='Power Points';ownedDescription.dispatchEvent(new Event('input',{bubbles:true}));ownedDescription.focus();ownedDescription.setSelectionRange(0,5);const ownedTab=modal.querySelector('[data-gws-item-tab=description]');
-              changeLanguage('pt-BR');if(ownedTab.textContent!==t('item.description')||modal.querySelector('[data-gws-item-field=description]')!==ownedDescription||ownedDescription.value!=='Power Points'||document.activeElement!==ownedDescription||ownedDescription.selectionEnd!==5)throw Error('Owned item translation replaced draft or selected input');
+              root=await setup({device:true});await editing(root);await click(root,'sheet.equipment');
+              root.querySelector('[data-entry-id=owned-device] .gws-line-name').click();await until(()=>document.querySelector('.gws-item-editor'),'translated owned item');modal=document.querySelector('.gws-modal');
+              const ownedDescription=modal.querySelector('[data-gws-item-field=description]');ownedDescription.value='Power Points';ownedDescription.dispatchEvent(new Event('input',{bubbles:true}));ownedDescription.focus();ownedDescription.setSelectionRange(0,5);const ownedLabel=ownedDescription.closest('label').querySelector('span');
+              changeLanguage('pt-BR');if(ownedLabel.textContent!==t('item.field.description')||modal.querySelector('[data-gws-item-field=description]')!==ownedDescription||ownedDescription.value!=='Power Points'||document.activeElement!==ownedDescription||ownedDescription.selectionEnd!==5)throw Error('Owned item translation replaced draft or selected input');
               await modal.close();changeLanguage('en');
               abort.abort();await tick();
               if(languageListeners.size)throw Error('Actor retained language subscriptions after disposal');

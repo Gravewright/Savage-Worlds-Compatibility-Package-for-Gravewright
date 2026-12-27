@@ -52,10 +52,11 @@ function fixture({ names = ['A ♠', '★ 1'], isGM = true, lostDraw = false, lo
     async reset(payload, options) { return receipt(options, () => { count.reset++; deck.version++; deck.draw_count = deckCount; queue = [...names]; hand = []; return {}; }); },
     async draw(payload, options) {
       const result = await receipt(options, () => {
-        if (!deck || deck.draw_count < 1) throw fail('invalid_data');
-        count.drawn++; deck.draw_count--; deck.version++;
-        const card = {id: `card-${++nextId}`, deck_instance_id: deck.id, name: queue.shift() ?? '7 ♣', version: 1, face_state: 'face_up', frontUrl: cardImages ? `/game/cards/card/card-${nextId}/front` : null};
-        hand.push(card); return {cards: [copy(card)]};
+        // The VTT hands over every requested card or none.
+        if (!deck || deck.draw_count < payload.count) throw fail('invalid_data');
+        count.drawn += payload.count; deck.draw_count -= payload.count; deck.version++;
+        const cards = Array.from({length: payload.count}, () => ({id: `card-${++nextId}`, deck_instance_id: deck.id, name: queue.shift() ?? '7 ♣', version: 1, face_state: 'face_up', frontUrl: cardImages ? `/game/cards/card/card-${nextId}/front` : null}));
+        hand.push(...cards); return {cards: copy(cards)};
       });
       if (drawLost) { drawLost = false; throw fail('unavailable'); } return result;
     },
@@ -112,7 +113,7 @@ test('deal publishes native card scores, awards each player once, keeps private 
 test('a lost native draw response survives a new controller and reuses exactly the same request instead of drawing twice', async () => {
   const f = fixture({ lostDraw: true });
   await assert.rejects(f.controller().dealRound(), { code: 'unavailable' });
-  assert.equal(f.count.drawn, 1);
+  assert.equal(f.count.drawn, 2);
   await f.controller().dealRound(); assert.equal(f.count.drawn, 2); assert.equal(f.count.create, 0); assert.equal(f.count.reset, 1);
 });
 
@@ -136,7 +137,7 @@ test('player reading and another GM cannot take over a pending private operation
   await assert.rejects(player.controller().dealRound(), { code: 'permission_denied' }); assert.equal(player.count.create, 0);
   const f = fixture({ lostDraw: true }); await assert.rejects(f.controller().dealRound());
   const otherGM = createTrackerController({ api: f.api, storage: { table: f.storage.table, user: store() }, sceneId: 'scene' });
-  await assert.rejects(otherGM.dealRound(), { code: 'operation-busy' }); assert.equal(f.count.drawn, 1);
+  await assert.rejects(otherGM.dealRound(), { code: 'operation-busy' }); assert.equal(f.count.drawn, 2);
 });
 
 test('starting a card round arms the NEW first actor and advances source start effects exactly once, even after a lost response', async () => {
@@ -367,7 +368,7 @@ test('a partial durable operation rejects pause and resume without replacing its
   const f = fixture({lostDraw: true}), controller = f.controller(); await assert.rejects(controller.dealRound(), {code: 'unavailable'});
   const before = copy([...f.storage.table.values]);
   await assert.rejects(controller.pause(), {code: 'operation-busy'}); await assert.rejects(f.controller().resume(), {code: 'operation-busy'});
-  assert.deepEqual([...f.storage.table.values], before); assert.equal(f.count.drawn, 1);
+  assert.deepEqual([...f.storage.table.values], before); assert.equal(f.count.drawn, 2);
   await f.controller().dealRound(); assert.equal(f.count.drawn, 2);
 });
 
@@ -1012,4 +1013,60 @@ test('an accepted legacy transition without a browser duration plan blocks inste
   await assert.rejects(f.controller().next(),{code:'clock-plan-missing'});
   assert.equal(f.count.nextTurn,1);assert.equal(f.actors.get('a').data.effects[0].data.remaining,2);
   assert.equal((await f.controller().refresh()).tracker.operation.kind,'transition-nextTurn');
+});
+
+test('one draw deals the whole round, and only a refused card is drawn again', async () => {
+  const f = fixture({names: ['3 ♣', '9 ♦', 'Q ♠']}), draws = [], draw = f.api.cards.draw;
+  f.api.cards.draw = async (payload, options) => {draws.push(payload.count); return draw(payload, options);};
+  f.actors.get('a').data.profile.initiative = {draw: 1, keep: 'highest', redrawBelow: 6};
+  await f.controller().dealRound();
+  assert.deepEqual(draws, [2, 1]);
+  assert.deepEqual(Object.fromEntries(f.encounter.combatants.map(entry => [entry.id, entry.initiative])), {a: 44, b: 30});
+});
+
+test('an action reserved but never sent does not block the next different action', async () => {
+  const f = fixture({names: ['A ♠', 'K ♥']}), controller = f.controller(); await controller.dealRound();
+  const set = f.storage.table.set; let refused = false;
+  f.storage.table.set = async (key, value, options) => {if (!refused && value.operation) {refused = true; throw fail('unavailable');} return set(key, value, options);};
+  await assert.rejects(controller.next(), {code: 'unavailable'}); assert.equal(f.count.nextTurn, 0);
+  await f.controller().nextRound(); assert.equal(f.count.transition, 1); assert.equal(f.count.nextTurn, 0);
+});
+
+test('an operation left open by version 0.1 finishes with its original command', async () => {
+  const f = playingFixture(), key = 'initiative.scene.scene', requests = [], next = f.api.combat.nextTurn;
+  f.actors.get('a').data.effects = [{data: {active: true, remaining: 3, phase: 'end', owner: 'self'}}];
+  f.api.combat.nextTurn = async (payload, options) => {requests.push(options.requestId); return next(payload, options);};
+  const step = `${key}.step.op.transition`;
+  await f.storage.user.set('initiative.owner', 'gm', {expectedRevision: null});
+  await f.storage.user.set(`${key}.intent.pending`, {id: 'op', owner: 'gm', kind: 'transition-nextTurn', round: 1, encounterId: 'encounter', details: {}, stage: 'running', confirmed: false}, {expectedRevision: null});
+  await f.storage.user.set(step, {requestId: 'original', payload: {sceneId: 'scene', version: 1}, done: false}, {expectedRevision: null});
+  await f.storage.user.set(`${key}.operation.op`, {groups: null, selected: {}, stepKeys: [step], jokersWild: true, clockPlans: {transition: {
+    documents: [{documentKey: ['actor', 'a'], entry: {actor_id: 'a', token_id: null}}], events: [{actorId: 'a', tokenId: '', independent: false, phase: 'end', roundBoundary: false}]}}}, {expectedRevision: null});
+  Object.assign(f.storage.table.values.get(key).value, {operation: {id: 'op', owner: 'gm', kind: 'transition-nextTurn', round: 1, requests: {transition: 'original'}}});
+  await f.controller().next();
+  assert.deepEqual(requests, ['original']); assert.equal(f.actors.get('a').data.effects[0].data.remaining, 2);
+  assert.equal((await f.controller().refresh()).tracker.operation, null);
+});
+
+test('an unchanged turn writes no sheet, and a sheet with the same revision is not read twice', async () => {
+  const f = playingFixture(), list = f.api.actors.list, sheet = f.api.actors.sheet; let reads = 0;
+  f.api.actors.list = async () => (await list()).map(row => ({...row, version: f.actors.get(row.id).version, sheetVersion: f.actors.get(row.id).sheetVersion}));
+  f.api.actors.sheet = async (...args) => {reads++; return sheet(...args);};
+  const controller = f.controller(); await controller.next(); assert.equal(reads, 2); assert.equal(f.count.actorSaves, 0);
+  await controller.previous(); await controller.next(); assert.equal(reads, 2);
+  f.actors.get('b').version++; await controller.previous(); await controller.next(); assert.equal(reads, 3);
+});
+
+test('a start interrupted while dealing never blocks the turns that follow, even after the page is reloaded', async () => {
+  const f = fixture({active: false, lostDraw: true, names: ['A ♠', 'K ♥']});
+  await assert.rejects(f.controller().start(), {code: 'unavailable'});
+  await f.controller().finishPending(); await f.controller().beginRound();
+  await f.controller().next(); assert.equal(f.count.start, 1); assert.equal(f.count.nextTurn, 1); assert.equal(f.count.drawn, 2);
+});
+
+test('events update the panel without a read, and an older one never replaces a newer state', async () => {
+  const f = playingFixture(), controller = f.controller(); await controller.refresh();
+  const state = await f.api.combat.state(), turned = {...state, version: state.version + 1, turn: 1, combatants: state.combatants.map((entry, index) => ({...entry, current: index === 1}))};
+  assert.equal(controller.project({state: turned}).state.combatants[1].current, true);
+  assert.equal(controller.project({state})?.state.version ?? turned.version, turned.version);
 });
