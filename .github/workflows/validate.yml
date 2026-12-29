@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
           repository: Gravewright/gravewright
-          ref: d2173212f64d791de31df0c318019e0671b4c98b
+          ref: c8fabc60c7cf922d9f9cd5066a6db815c7ba94ab # Gravewright 0.5.0
           path: host-vtt
           persist-credentials: false
       - name: Prepare installation-local temporary files
