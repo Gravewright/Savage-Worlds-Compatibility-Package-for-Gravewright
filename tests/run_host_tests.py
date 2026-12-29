@@ -6,8 +6,8 @@ import sys
 import tempfile
 import tomllib
 
-# The first release with the SDK 1.3.0 this package requires.
-HOST = (0, 4, 6)
+# The first release with the SDK 1.4.0 this package requires.
+HOST = (0, 5, 0)
 
 
 def main():

@@ -83,3 +83,40 @@ class ReleasedHostContractTests(TestCase):
         self.assertEqual(encounter.turn, 1)
         actor.refresh_from_db()
         self.assertEqual(actor.data, original)
+
+    def trade(self, action, user=None, **payload):
+        return invoke(self.campaign.pk, (user or self.player).pk, 'trade', action, payload, uuid.uuid4())
+
+    def stocks(self):
+        return {row['kind']: row for row in invoke(self.campaign.pk, self.player.pk, 'trade', 'state', {})['stocks']}
+
+    def open_stock(self, sources, quantity=None, **fields):
+        row = self.trade('create', self.gm, **fields)
+        row = self.trade('update', self.gm, id=row['id'], version=row['version'], open=True)
+        self.trade('addEntries', self.gm, id=row['id'], sources=sources, **({'quantity': quantity} if quantity else {}))
+        return {entry['name']: entry for entry in self.stocks()[fields.get('kind', 'merchant')]['entries']}
+
+    def test_merchants_and_chests_change_the_real_sheet(self):
+        from gravewright.items.models import Item
+        self.engine.configure(self.campaign.pk, {self.manifest['id']: self.manifest['version']}, {}, '0')
+        actor = Actor.objects.create(campaign=self.campaign, name='Buyer', type='character',
+            permissions={str(self.player.pk): 'owner'}, data={'resources': {'currency': 60}})
+        items = [Item.objects.create(campaign=self.campaign, name=name, type=kind, data={'cost': cost, 'quantity': 1})
+                 for name, kind, cost in (('Test blade', 'weapon', 15), ('Test ration', 'consumable', '2.5'))]
+        entries = self.open_stock([{'itemId': str(row.pk)} for row in items], name='Mira', money=10000)
+        shop = {'id': self.stocks()['merchant']['id'], 'actorId': str(actor.pk)}
+        for name, count in (('Test blade', 2), ('Test ration', 1)):
+            self.trade('buy', **shop, entryId=entries[name]['id'], quantity=count, price=entries[name]['price'])
+        actor.refresh_from_db()
+        self.assertEqual(actor.data['resources']['currency'], 27.5)
+        self.assertEqual({row['name']: row['quantity'] for row in actor.data['inventory']}, {'Test blade': 2, 'Test ration': 1})
+        blade = next(row for row in actor.data['inventory'] if row['name'] == 'Test blade')
+        self.trade('sell', **shop, itemId=blade['id'], quantity=1, price=1500)
+        chest = self.open_stock([{'itemId': str(items[0].pk)}], quantity=3, kind='chest', name='Coffer', money=5000)
+        loot = {'id': self.stocks()['chest']['id'], 'actorId': str(actor.pk)}
+        self.trade('take', **loot, entryId=chest['Test blade']['id'], quantity=2)
+        self.trade('takeMoney', **loot, amount=1000)
+        self.trade('split', id=loot['id'], count=1, each=4000)
+        actor.refresh_from_db()
+        self.assertEqual(actor.data['resources']['currency'], 85)
+        self.assertEqual({row['name']: row['quantity'] for row in actor.data['inventory']}, {'Test blade': 3, 'Test ration': 1})

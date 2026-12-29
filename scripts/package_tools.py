@@ -75,7 +75,7 @@ def validate_source(root=ROOT, *, require_runtime=True):
         raise ValueError('Package identity or version mismatch')
     if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', manifest['version']):
         raise ValueError('Use a three-component numeric version')
-    if manifest['sdk'] != {'requires': '>=1.3.0 <2.0.0', 'tested': '1.3.0'}:
+    if manifest['sdk'] != {'requires': '>=1.4.0 <2.0.0', 'tested': '1.4.0'}:
         raise ValueError('Unexpected SDK contract')
     system = manifest['system']
     if [row['id'] for row in system['actorTypes']] != ['character', 'npc']:
@@ -86,7 +86,7 @@ def validate_source(root=ROOT, *, require_runtime=True):
     if 'content' in manifest:
         raise ValueError('The system contains structures and automation, never compendiums')
     if 'django' in manifest:
-        raise ValueError('The system must run entirely in the browser on the released VTT 0.4.6')
+        raise ValueError('The system must run entirely in the browser on the released VTT 0.5.0')
     if system.get('combat') != {'formula':'0','manualInput':'number','showRoll':False,'requiresProvider':False}:
         raise ValueError('SWADE owns card initiative without a required server provider')
     catalogs = load_locales(root)

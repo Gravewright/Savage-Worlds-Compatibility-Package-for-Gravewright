@@ -2,9 +2,9 @@
 
 ![Savage Worlds Fan Product](assets/branding/savage-worlds-logo.png)
 
-Sistema gratuito de SWADE para o Gravewright VTT: fichas de Carta Selvagem e de Extra, modelos de item em branco, Cartas de Ação e automação de rolagens. **0.2.0**.
+Sistema gratuito de SWADE para o Gravewright VTT: fichas de Carta Selvagem e de Extra, modelos de item em branco, Cartas de Ação e automação de rolagens. **0.2.1**.
 
-[English](README.md) · [Baixar ZIP](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.2.0) · [Notas de versão](RELEASE-0.2.0.md) · [Relatar problema](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/issues)
+[English](README.md) · [Baixar ZIP](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.2.1) · [Notas de versão](RELEASE-0.2.1.md) · [Relatar problema](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/issues)
 
 Para jogar, você precisa das regras de Savage Worlds. O pacote não traz textos de livro, cenários, personagens nem catálogos: coleções e descrições começam vazias, e a mesa escreve as suas.
 
@@ -14,7 +14,7 @@ This game references the Savage Worlds game system, available from Pinnacle Ente
 
 | Componente | Versão |
 | --- | --- |
-| [Gravewright VTT](https://github.com/Gravewright/gravewright/releases) | **0.4.6 ou mais recente** |
+| [Gravewright VTT](https://github.com/Gravewright/gravewright/releases) | **0.5.0 ou mais recente** |
 | [Translator](https://github.com/Gravewright/translator), para português ou espanhol | **0.1.8 ou mais recente** |
 
 ## Instalar
@@ -24,7 +24,7 @@ This game references the Savage Worlds game system, available from Pinnacle Ente
 3. Na primeira vez que o mestre abre a mesa, **Configurar a mesa** pede o baralho de ação e as regras da mesa. **Concluir** salva os dois.
 4. Para português ou espanhol, ligue o Translator na mesa. Cada pessoa escolhe o idioma em **Configurações → Preferências**.
 
-Para instalar por arquivo, baixe o ZIP da [versão](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.2.0), confira o SHA-256 e use **Sistemas → Instalar sistema → Instalar de ZIP**.
+Para instalar por arquivo, baixe o ZIP da [versão](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.2.1), confira o SHA-256 e use **Sistemas → Instalar sistema → Instalar de ZIP**.
 
 ## Configuração da mesa
 
@@ -48,6 +48,10 @@ Um baralho criado em **Sua mão → Baralhos** precisa de 52 cartas e dois Curin
 - **Configurar personagem:** Dado Selvagem, Tamanho, ferimentos, Movimentação, carga, iniciativa, exceções e progressos.
 
 Aparar, Resistência, armadura, Movimentação, carga e Estágio são calculados. Um valor definido à mão sempre prevalece. Fichas antigas com totais digitados ficam com eles até **Calcular valores derivados** ser ligado.
+
+## Mercadores e tesouro
+
+Comprar, vender, pegar o saque e dividir dinheiro na mesa mudam a ficha de Carta Selvagem ou de Extra: o dinheiro e a aba **Equipamento**. O preço é o **Custo** do item, na moeda da mesa. O dinheiro precisa ser um número.
 
 ## Rolagens
 
@@ -82,10 +86,10 @@ Ao [relatar um problema](https://github.com/Gravewright/Savage-Worlds-Compatibil
 
 ## Desenvolver
 
-Exige **Node.js 24**, **Python 3.14+**, [uv](https://docs.astral.sh/uv/) e uma cópia separada e sem alterações do **VTT 0.4.6**. Não há dependências npm.
+Exige **Node.js 24**, **Python 3.14+**, [uv](https://docs.astral.sh/uv/) e uma cópia separada e sem alterações do **VTT 0.5.0**. Não há dependências npm.
 
 ```sh
-git clone --branch v0.4.6 --depth 1 https://github.com/Gravewright/gravewright.git ../gravewright
+git clone --branch v0.5.0 --depth 1 https://github.com/Gravewright/gravewright.git ../gravewright
 export GRAVEWRIGHT_TEST_HOST_ROOT="$(realpath ../gravewright)"
 uv sync --project "$GRAVEWRIGHT_TEST_HOST_ROOT" --locked
 npm test

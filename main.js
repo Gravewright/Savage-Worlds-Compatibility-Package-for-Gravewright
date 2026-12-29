@@ -9,7 +9,7 @@ let system;
 export default {
   async start(context) {
     if (!context.i18n?.register || !context.api?.i18n?.t || !context.api?.ui?.openModal) {
-      throw new Error('Savage Worlds requires Gravewright VTT 0.4.6 or newer.');
+      throw new Error('Savage Worlds requires Gravewright VTT 0.5.0 or newer.');
     }
     const [locales, manifest] = await Promise.all([context.assets.json('locales.json'),context.assets.json('manifest.json')]);
     context.i18n.register(locales);
