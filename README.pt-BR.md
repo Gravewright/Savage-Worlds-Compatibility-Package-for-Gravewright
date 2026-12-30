@@ -2,9 +2,9 @@
 
 ![Savage Worlds Fan Product](assets/branding/savage-worlds-logo.png)
 
-Sistema gratuito de SWADE para o Gravewright VTT: fichas de Carta Selvagem e de Extra, modelos de item em branco, Cartas de Ação e automação de rolagens. **0.2.2**.
+Sistema gratuito de SWADE para o Gravewright VTT: fichas de Carta Selvagem e de Extra, modelos de item em branco, Cartas de Ação e automação de rolagens. **0.3.0**.
 
-[English](README.md) · [Baixar ZIP](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.2.2) · [Notas de versão](RELEASE-0.2.2.md) · [Relatar problema](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/issues)
+[English](README.md) · [Baixar ZIP](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.3.0) · [Notas de versão](RELEASE-0.3.0.md) · [Relatar problema](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/issues)
 
 Para jogar, você precisa das regras de Savage Worlds. O pacote não traz textos de livro, cenários, personagens nem catálogos: coleções e descrições começam vazias, e a mesa escreve as suas.
 
@@ -14,7 +14,7 @@ This game references the Savage Worlds game system, available from Pinnacle Ente
 
 | Componente | Versão |
 | --- | --- |
-| [Gravewright VTT](https://github.com/Gravewright/gravewright/releases) | **0.5.3 ou mais recente** |
+| [Gravewright VTT](https://github.com/Gravewright/gravewright/releases) | **0.6.0 ou mais recente** |
 | [Translator](https://github.com/Gravewright/translator), para português ou espanhol | **0.1.8 ou mais recente** |
 
 ## Instalar
@@ -24,7 +24,7 @@ This game references the Savage Worlds game system, available from Pinnacle Ente
 3. Na primeira vez que o mestre abre a mesa, **Configurar a mesa** pede o baralho de ação e as regras da mesa. **Concluir** salva os dois.
 4. Para português ou espanhol, ligue o Translator na mesa. Cada pessoa escolhe o idioma em **Configurações → Preferências**.
 
-Para instalar por arquivo, baixe o ZIP da [versão](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.2.2), confira o SHA-256 e use **Sistemas → Instalar sistema → Instalar de ZIP**.
+Para instalar por arquivo, baixe o ZIP da [versão](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.3.0), confira o SHA-256 e use **Sistemas → Instalar sistema → Instalar de ZIP**.
 
 ## Configuração da mesa
 
@@ -85,10 +85,10 @@ Ao [relatar um problema](https://github.com/Gravewright/Savage-Worlds-Compatibil
 
 ## Desenvolver
 
-Exige **Node.js 24**, **Python 3.14+**, [uv](https://docs.astral.sh/uv/) e uma cópia separada e sem alterações do **VTT 0.5.3**. Não há dependências npm.
+Exige **Node.js 24**, **Python 3.14+**, [uv](https://docs.astral.sh/uv/) e uma cópia separada e sem alterações do **VTT 0.6.0**. Não há dependências npm.
 
 ```sh
-git clone --branch v0.5.3 --depth 1 https://github.com/Gravewright/gravewright.git ../gravewright
+git clone --branch v0.6.0 --depth 1 https://github.com/Gravewright/gravewright.git ../gravewright
 export GRAVEWRIGHT_TEST_HOST_ROOT="$(realpath ../gravewright)"
 uv sync --project "$GRAVEWRIGHT_TEST_HOST_ROOT" --locked
 npm test

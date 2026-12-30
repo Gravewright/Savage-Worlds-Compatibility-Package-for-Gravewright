@@ -2,9 +2,9 @@
 
 ![Savage Worlds Fan Product](assets/branding/savage-worlds-logo.png)
 
-A free SWADE game system for Gravewright VTT: sheets for Wild Cards and Extras, blank item templates, Action Cards and roll automation. **0.2.2**.
+A free SWADE game system for Gravewright VTT: sheets for Wild Cards and Extras, blank item templates, Action Cards and roll automation. **0.3.0**.
 
-[Português brasileiro](README.pt-BR.md) · [Download ZIP](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.2.2) · [Release notes](RELEASE-0.2.2.md) · [Report an issue](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/issues)
+[Português brasileiro](README.pt-BR.md) · [Download ZIP](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.3.0) · [Release notes](RELEASE-0.3.0.md) · [Report an issue](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/issues)
 
 You need the Savage Worlds rules to play. The package brings no rulebook text, settings, characters or catalogs: collections and descriptions start empty, and the table writes its own.
 
@@ -14,7 +14,7 @@ This game references the Savage Worlds game system, available from Pinnacle Ente
 
 | Component | Version |
 | --- | --- |
-| [Gravewright VTT](https://github.com/Gravewright/gravewright/releases) | **0.5.3 or newer** |
+| [Gravewright VTT](https://github.com/Gravewright/gravewright/releases) | **0.6.0 or newer** |
 | [Translator](https://github.com/Gravewright/translator), for Portuguese or Spanish | **0.1.8 or newer** |
 
 ## Install
@@ -24,7 +24,7 @@ This game references the Savage Worlds game system, available from Pinnacle Ente
 3. The first time the GM opens the table, **Set up the table** asks for the Action deck and the table rules. **Finish** saves both.
 4. For Portuguese or Spanish, turn on Translator in the table. Each user chooses the language in **Settings → Preferences**.
 
-To install from a file, download the ZIP from the [release](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.2.2), check its SHA-256 and use **Systems → Install system → Install from ZIP**.
+To install from a file, download the ZIP from the [release](https://github.com/Gravewright/Savage-Worlds-Compatibility-Package-for-Gravewright/releases/tag/v0.3.0), check its SHA-256 and use **Systems → Install system → Install from ZIP**.
 
 ## Table setup
 
@@ -85,10 +85,10 @@ In an [issue report](https://github.com/Gravewright/Savage-Worlds-Compatibility-
 
 ## Develop
 
-Requires **Node.js 24**, **Python 3.14+**, [uv](https://docs.astral.sh/uv/) and a separate, unchanged checkout of **VTT 0.5.3**. There are no npm dependencies.
+Requires **Node.js 24**, **Python 3.14+**, [uv](https://docs.astral.sh/uv/) and a separate, unchanged checkout of **VTT 0.6.0**. There are no npm dependencies.
 
 ```sh
-git clone --branch v0.5.3 --depth 1 https://github.com/Gravewright/gravewright.git ../gravewright
+git clone --branch v0.6.0 --depth 1 https://github.com/Gravewright/gravewright.git ../gravewright
 export GRAVEWRIGHT_TEST_HOST_ROOT="$(realpath ../gravewright)"
 uv sync --project "$GRAVEWRIGHT_TEST_HOST_ROOT" --locked
 npm test

@@ -1,7 +1,7 @@
 # Historical server implementation
 
 This directory is a development reference for the earlier Server Rules companion.
-It is **not included** in the system ZIP. Gravewright VTT 0.5.3 and newer cannot
+It is **not included** in the system ZIP. Gravewright VTT 0.6.0 and newer cannot
 run it: they accept no Python packages. The VTT runs this
 system's sheets, templates, settings, cards and duration rules from browser code.
 

@@ -1,8 +1,8 @@
 {
   "id": "gravewright.savage-worlds",
   "name": "Savage Worlds Compatibility Package for Gravewright",
-  "version": "0.2.2",
-  "description": "Original SWADE sheets for Wild Cards and Extras, blank item templates and table automation for Gravewright VTT 0.5.3 or newer. No game content or compendiums.",
+  "version": "0.3.0",
+  "description": "Original SWADE sheets for Wild Cards and Extras, blank item templates and table automation for Gravewright VTT 0.6.0 or newer. No game content or compendiums.",
   "author": "Gravewright contributors",
   "license": "MIT",
   "sdk": {
