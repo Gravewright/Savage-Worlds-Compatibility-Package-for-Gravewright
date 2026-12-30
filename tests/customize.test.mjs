@@ -36,13 +36,13 @@ function importerFixture({isGM = true, lostDefine = false, lostInstance = false}
   }
   const api = {cards:{state:async()=>({isGM,decks:[...decks.values()].map(copy)}),
     define:(payload,options)=>command('define',payload,options),instantiate:(payload,options)=>command('instantiate',payload,options)}};
-  const host = {call:async(name,payload)=>{
-    assert.equal(name,'card.asset.upload');assert.ok(payload.file instanceof File);assert.equal(payload.file.type,'image/webp');
-    uploaded.push({purpose:payload.purpose,name:payload.file.name});return {assetId:`asset-${uploaded.length}`};
-  }};
+  api.cards.uploadAsset = async payload=>{
+    assert.ok(payload.file instanceof File);assert.equal(payload.file.type,'image/webp');
+    uploaded.push({purpose:payload.purpose,name:payload.file.name});return {id:`asset-${uploaded.length}`};
+  };
   const assets = {bytes:async path=>{read.push(path);return new Uint8Array([1,2,3]);}};
-  const create = () => createDeckImporter({api,host,assets,storage});
-  return {storage,decks,counts,uploaded,read,definitions,api,host,assets,create};
+  const create = () => createDeckImporter({api,assets,storage});
+  return {storage,decks,counts,uploaded,read,definitions,api,assets,create};
 }
 
 test('table rules and currency normalize without changing manual actor overrides',()=>{

@@ -26,6 +26,7 @@ from zipfile import ZipFile
 from playwright.sync_api import expect, sync_playwright
 
 from review_server import MODULE, default_archive, host_root, enter
+from windows import close_control
 
 
 COLLECTIONS = {
@@ -40,7 +41,7 @@ def fingerprint(path: Path) -> str | None:
 
 
 def start_fixture(root: Path, output: Path, archive: Path, port: int, *, with_card_deck: bool = False,
-                  translator_zip: Path | None = None, legacy_companion: bool = False, new_table: bool = False):
+                  translator_zip: Path | None = None, new_table: bool = False):
     seed_path = output / "seed.json"
     log = (output / "server.log").open("w", encoding="utf-8")
     fixture = output / "fixture"
@@ -60,8 +61,6 @@ def start_fixture(root: Path, output: Path, archive: Path, port: int, *, with_ca
         command.append('--with-card-deck')
     if new_table:
         command.append('--new-table')
-    if legacy_companion:
-        command.append('--legacy-companion')
     if translator_zip:
         command.extend(['--translator-zip', str(translator_zip.resolve())])
     server = subprocess.Popen(command, cwd=root, stdout=log, stderr=log)
@@ -95,7 +94,7 @@ def read_actor(page, actor_id: str, token_id: str | None = None):
 def open_actor(page, actor_id: str):
     page.evaluate("id => window.gravewrightActors.open(id)", actor_id)
     window = page.locator(f'.actor-directory__sheet[data-actor-id="{actor_id}"]')
-    expect(window.locator(".gws-sheet")).to_be_visible()
+    expect(window.locator(".gws-sheet")).to_be_visible(timeout=15000)
     return window
 
 
@@ -123,7 +122,7 @@ def close_actor(window):
 def open_item(page, item_id: str):
     page.evaluate("async id => await window.gravewrightItems.open(id)", item_id)
     window = page.locator(f'.item-sheet[data-item-id="{item_id}"]')
-    expect(window.locator(".gws-sheet")).to_be_visible()
+    expect(window.locator(".gws-sheet")).to_be_visible(timeout=15000)
     return window
 
 
@@ -282,7 +281,7 @@ def test_sheets(seed: dict, output: Path) -> dict:
         personal_row.locator(".gws-skill-name").click()
         embedded = page.locator(".gws-modal").last
         embedded.locator('[data-gws-item-field="description"]').fill("Descrição alterada somente na cópia.")
-        embedded.locator(".gws-modal-close").click()
+        close_control(embedded).click()
         expect(page.locator(".gws-modal")).to_have_count(0)
         close_actor(window)
         edited_copy = next(entry for entry in read_actor(page, actor_id)["data"]["skills"] if entry["id"] == personal_copy["id"])

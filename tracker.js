@@ -1,6 +1,6 @@
 import { cardFromScore, cardDisplay } from './initiative.js';
-import { el, openModal, bindTranslation, refreshTranslations } from './ui.js';
-import { openLegacyMigration } from './legacy-ui.js';
+import { el, bindTranslation, refreshTranslations } from './ui.js';
+import { floating } from './host.js';
 import { createTrackerController, identity, bennyCount, npcBennyTarget } from './tracker-controller.js';
 export { createTrackerController };
 
@@ -25,8 +25,7 @@ const progressOf = kind => kind === 'deal' ? 'deal' : /start$/.test(kind) && kin
 /** The package owns controls and rules; the native panel supplies its layout. */
 export async function mountCombatTracker(block, system) {
   const { root, api, storage, context, signal } = block, doc = root.ownerDocument, t = system.t;
-  const controller = createTrackerController({ api, storage, sceneId: context.sceneId, settings: system.settings,
-    compatibility: system.compatibility, t });
+  const controller = createTrackerController({ api, storage, sceneId: context.sceneId, settings: system.settings, t });
   const shell = el(doc, 'section', 'gws-tracker gw-combat-panel'); shell.setAttribute('translate', 'no');
   const target = el(doc, 'div', 'gw-combat-panel__state'); shell.append(target); root.append(shell);
   // The host's delegated handlers stay on the containing panel. These controls own their events.
@@ -177,12 +176,6 @@ export async function mountCombatTracker(block, system) {
       else if (retryTask && !isPending()) node.append(lockable(button('common.retry', retryTask), false));
       return node;
     }));
-    const legacy = system.compatibility?.current;
-    if (legacy && legacy.state !== 'absent') {
-      const message = legacy.active ? 'tracker.error.legacy-server-active' : legacy.state === 'unknown' ? 'tracker.error.legacy-status-unavailable' : 'legacy.inactive';
-      shown.push(part('legacy', message, () => { const node = el(doc, 'div', 'gws-tracker-status gws-tracker-compatibility');
-        node.append(el(doc, 'span', '', () => t(message)), lockable(button('legacy.title', async () => { openLegacyMigration(block, system); }), false)); return node; }));
-    }
     return shown;
   }
   function imageAddress(value) {
@@ -234,7 +227,7 @@ export async function mountCombatTracker(block, system) {
     return slot;
   }
   let zoom;
-  function closeZoom() { zoom?.events.abort(); zoom?.node.remove(); zoom = undefined; }
+  function closeZoom() { zoom?.events.abort(); zoom?.layer.remove(); zoom = undefined; }
   function openZoom(owner, source, pinned = false) {
     closeZoom();
     const browser = doc.defaultView, node = el(doc, 'div', 'gws-tracker-zoom directory-context-menu'), events = new AbortController(), image = el(doc, 'img'); image.src = source; image.alt = ''; node.setAttribute('aria-hidden', 'true'); node.append(image);
@@ -244,7 +237,7 @@ export async function mountCombatTracker(block, system) {
     node.style.top = `${Math.max(gap, Math.min(browser.innerHeight - height - gap, box.top + box.height / 2 - height / 2))}px`;
     // The host leaves Escape to an open menu; here it closes only the enlarged card.
     doc.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeZoom(); } }, { signal: events.signal, capture: true });
-    doc.body.append(node); zoom = { node, owner, pinned, events };
+    zoom = { node, owner, pinned, events, layer: floating(doc, node, system.styles) };
   }
   function resourceBar(value, entry) {
     const max = Number(value.max), current = Number(value.value);
@@ -293,7 +286,7 @@ export async function mountCombatTracker(block, system) {
   }
   function render() {
     if (disposed) return;
-    const key = JSON.stringify([view, busy, failure, progress, !!retryTask, system.compatibility?.current?.state]);
+    const key = JSON.stringify([view, busy, failure, progress, !!retryTask]);
     if (key === lastRender) return;
     lastRender = key;
     const menuReturn = actionMenu?.trigger.dataset.gwsTrackerMenu; dismissActions();
@@ -309,7 +302,7 @@ export async function mountCombatTracker(block, system) {
   // Combatant menu
   function dismissActions(restore = false) {
     const menu = actionMenu; if (!menu) return;
-    actionMenu = null; menu.events.abort(); menu.node.remove(); menu.trigger.setAttribute('aria-expanded', 'false');
+    actionMenu = null; menu.events.abort(); menu.layer.remove(); menu.trigger.setAttribute('aria-expanded', 'false');
     if (restore && menu.trigger.isConnected) menu.trigger.focus({ preventScroll: true });
   }
   async function openActions(trigger, entry, last = false) {
@@ -334,7 +327,7 @@ export async function mountCombatTracker(block, system) {
       const node = el(doc, 'button', `gw-combat-menu-item${key === 'tracker.remove' ? ' gw-combat-menu-item--danger' : ''}`, () => t(key)); node.type = 'button'; node.disabled = disabled;
       node.setAttribute('role', 'menuitem'); node.dataset.gwsTrackerAction = key; node.addEventListener('click', () => void run(task, status), options); menu.append(node);
     }
-    popup.append(menu); doc.body.append(popup); actionMenu = { node: popup, trigger, events }; trigger.setAttribute('aria-expanded', 'true');
+    popup.append(menu); actionMenu = { layer: floating(doc, popup, system.styles), trigger, events }; trigger.setAttribute('aria-expanded', 'true');
     const box = popup.getBoundingClientRect(), anchor = trigger.getBoundingClientRect(), margin = 8, below = anchor.bottom + 4;
     popup.style.left = `${Math.max(margin, Math.min(anchor.right - box.width, browser.innerWidth - box.width - margin))}px`;
     popup.style.top = `${Math.max(margin, Math.min(below + box.height <= browser.innerHeight - margin ? below : anchor.top - box.height - 4, browser.innerHeight - box.height - margin))}px`;
@@ -349,14 +342,12 @@ export async function mountCombatTracker(block, system) {
       event.preventDefault(); const items = choices(), index = items.indexOf(doc.activeElement);
       items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus();
     }, { ...options, capture: true });
-    doc.addEventListener('gravewright:directory-menu', event => { if (event.detail !== popup) dismissActions(); }, options);
-    doc.dispatchEvent(new CustomEvent('gravewright:directory-menu', { detail: popup }));
   }
 
   // Windows
   function openWindow(key) {
-    const modal = openModal(api, doc, () => t(key), signal, () => t('common.close')); currentModal = modal; modal.classList.add('gws-tracker-modal');
-    modal.addEventListener('gravewright:sheet-flush', event => event.detail?.waitUntil?.(Promise.all([...pending])), { signal });
+    const modal = system.openModal(() => t(key), { signal, width: 460 }); currentModal = modal; modal.classList.add('gws-tracker-modal');
+    modal.beforeClose(() => pending.size ? Promise.all([...pending]) : undefined);
     modal.addEventListener('close', () => {
       if (currentModal === modal) currentModal = null;
       queueMicrotask(() => { const node = tools.get(key); if (node?.isConnected && !node.disabled) node.focus({ preventScroll: true }); });
@@ -415,8 +406,8 @@ export async function mountCombatTracker(block, system) {
     return reading;
   }
   function changed(name, payload) {
-    if (disposed || context.tableId && payload?.tableId && payload.tableId !== context.tableId) return;
-    const scene = payload?.state?.sceneId; if (name === 'state' && scene && scene !== context.sceneId) return;
+    if (disposed) return;
+    const scene = payload?.sceneId ?? payload?.state?.sceneId; if (name === 'state' && scene && scene !== context.sceneId) return;
     if (payload?.state) received[name] = payload.state;
     void synchronize(!payload?.state);
   }
@@ -440,13 +431,14 @@ export async function mountCombatTracker(block, system) {
   function returned() { if (!doc.hidden && Date.now() - checkedAt > 5000) void synchronize(true); }
 
   accept(await controller.refresh());
-  const releases = [api.events.on('combat.changed', payload => changed('state', payload)), api.events.on('cards.changed', payload => changed('cards', payload)),
-    api.events.on('actors.changed', reread), api.events.on('tokens.changed', reread),
+  if (signal.aborted) { disposed = true; shell.remove(); return controller; }
+  const watch = (area, handler) => { const { remove } = api[area].onChange(handler); return remove; };
+  const releases = [watch('combat', payload => changed('state', payload)), watch('cards', payload => changed('cards', payload)),
+    watch('actors', reread), watch('tokens', reread),
     system.settings?.subscribe(() => { if (!busy && !disposed) accept(controller.snapshot()); }),
-    system.compatibility?.subscribe(() => { if (!disposed && !busy) render(); }),
     system.subscribeLanguage?.(() => { refreshTranslations(shell); if (currentModal?.isConnected) refreshTranslations(currentModal); dismissActions(); })];
   doc.addEventListener('visibilitychange', returned, { signal }); doc.defaultView?.addEventListener('focus', returned, { signal });
   shell.addEventListener('scroll', closeZoom, { capture: true, passive: true, signal });
-  block.onDispose(() => { disposed = true; dismissActions(); closeZoom(); for (const timer of [rereadTimer, checkTimer, pendingTimer]) clearTimeout(timer); for (const release of releases) release?.(); shell.remove(); });
+  signal.addEventListener('abort', () => { disposed = true; dismissActions(); closeZoom(); for (const timer of [rereadTimer, checkTimer, pendingTimer]) clearTimeout(timer); for (const release of releases) release?.(); shell.remove(); }, { once: true });
   return controller;
 }

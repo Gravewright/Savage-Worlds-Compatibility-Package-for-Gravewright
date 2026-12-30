@@ -1,3 +1,4 @@
+:scope.gws-layer{display:contents;}
 .gws-tracker{--combat-current:#4ade80;--combat-next:#facc15;height:100%;min-height:0;padding:var(--space-0);background:transparent;color:var(--text,#ddd8cd);font:12px/1.5 system-ui,sans-serif;container-type:inline-size;}
 .gws-tracker .gw-combat-header__title{font-size:14px;}
 .gws-tracker :is(.gw-combat-header__current,.gw-combat-header__next){overflow-wrap:anywhere;}
@@ -47,7 +48,6 @@
 .gws-tracker-zoom img{display:block;width:100%;height:100%;object-fit:cover;}
 .gws-tracker-menu.directory-context-menu{position:fixed;z-index:var(--z-popover,10000);max-width:calc(100vw - var(--space-4));}
 .gws-tracker-menu .gw-combat-menu__list{position:static;inset:auto;box-sizing:border-box;min-width:min(180px,calc(100vw - var(--space-4)));max-width:calc(100vw - var(--space-4));max-height:min(420px,calc(100dvh - var(--space-4)));overflow-y:auto;}
-.ownership-modal-overlay>.table-modal-window.gws-tracker-modal{width:min(460px,calc(100vw - 24px));height:auto;min-height:0;max-height:min(720px,calc(100dvh - 24px));}
 .gws-tracker-choice{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);}
 .gws-tracker-choice>:first-child{flex:1;overflow-wrap:anywhere;}
 @media (pointer:coarse){.gws-tracker .gw-combat-toolbar>.gw-combat-icon,.gws-tracker .gw-combat-rollbar .gw-combat-icon{height:40px;}}

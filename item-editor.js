@@ -1,5 +1,5 @@
 import {ITEM_TYPES, createItemSheet, canonicalItemType, normalizeItemSheet} from './model.js';
-import {DOCUMENT_NAME_MAX, icon, openModal, bindTranslation, refreshTranslations} from './ui.js';
+import {DOCUMENT_NAME_MAX, icon, bindTranslation, refreshTranslations} from './ui.js';
 import {itemRulesEditor} from './item-rules-editor.js';
 import {paragraphs,signed,weaponRange} from './sheet-data.js';
 
@@ -402,13 +402,14 @@ export function itemEditor(env) {
   root.initialFocus = '[data-gws-item-field="core.name"]'; return root;
 }
 
-/** Mount the native library item document using only the scoped public API. */
+/** Draws one item of the table in its open window. */
 export async function mountItemSheet(block, system = {}) {
-  const {root, context, api, signal} = block, doc = root.ownerDocument;
+  const {root, api, signal, sheet: window} = block, doc = root.ownerDocument;
   const t = system.t || ((key, params) => api.i18n.t(key, params));
-  const raw = await api.items.get(context.itemId, {}, optionsFor(signal));
-  if (signal?.aborted) return;
-  const initial = {...raw, canEdit: raw.canEdit === true && context.canEdit !== false};
+  // The window reads its document again after every change, also one presented to this member.
+  const shown = () => ({...window.item, data: window.data, canEdit: window.canEdit});
+  const read = () => window.canEdit ? api.items.get(window.item.id, {}, optionsFor(signal)) : shown();
+  const raw = shown();
   const shell = element(doc, 'form', 'gws-sheet gws-item-sheet'), notice = element(doc, 'p', 'gws-item-notice');
   shell.setAttribute('translate', 'no'); shell.noValidate = true; shell.addEventListener('submit', event => event.preventDefault(), optionsFor(signal));
   notice.setAttribute('role', 'alert'); notice.hidden = true;
@@ -418,7 +419,7 @@ export async function mountItemSheet(block, system = {}) {
   const recovery = element(doc, 'button', 'gws-button', () => t('item.recoverConflict')); recovery.type = 'button'; recovery.hidden = true; footer.append(recovery);
   const filled = Object.keys(createItemSheet(canonicalType(raw.type))).some(key => !['schemaVersion', 'id'].includes(key) && raw.data?.[key] !== undefined && JSON.stringify(raw.data[key]) !== JSON.stringify(createItemSheet(canonicalType(raw.type))[key]));
   const state = {mode: filled ? 'read' : 'edit'};
-  let disposed = false, refreshing, editor, recoveryModal;
+  let disposed = false, editor, recoveryModal;
   function showError(error) {
     if (disposed || signal?.aborted) return;
     bindTranslation(notice, 'textContent', () => t(error.code === 'conflict' ? 'common.conflict' : error.code === 'validation' ? 'item.validationError' : 'common.saveError')); notice.hidden = false;
@@ -426,7 +427,7 @@ export async function mountItemSheet(block, system = {}) {
     if (error.code === 'validation') retry.hidden = true;
     recovery.hidden = error.code !== 'conflict'; editor?.showError(error);
   }
-  const controller = createItemSaveController({item: initial, write: (payload, options) => api.items.update(payload, options), signal,
+  const controller = createItemSaveController({item: raw, write: (payload, options) => api.items.update(payload, options), signal,
     onStatus(status) {
       indicator.dataset.state = status;
       const key = {saving: 'common.saving', error: 'common.saveError', readonly: 'common.readOnly'}[status];
@@ -448,8 +449,8 @@ export async function mountItemSheet(block, system = {}) {
   }
   retry.addEventListener('click', () => { void flush().catch(showError); }, optionsFor(signal));
   recovery.addEventListener('click', () => {
-    if (recoveryModal?.isConnected) { recoveryModal.focus(); return; }
-    const modal = openModal(api, doc, () => t('item.recoverConflict'), signal, () => t('common.close')); recoveryModal = modal;
+    if (recoveryModal?.isConnected) { recoveryModal.querySelector('button')?.focus(); return; }
+    const modal = system.openModal(() => t('item.recoverConflict'), {signal, width: 460}); recoveryModal = modal;
     const body = element(doc, 'div', 'gws-modal-body'), message = element(doc, 'p', '', () => t('item.reloadConfirm'));
     const errorNotice = element(doc, 'p', 'gws-item-notice'); errorNotice.setAttribute('role', 'alert'); errorNotice.hidden = true;
     const actions = element(doc, 'div', 'gws-item-recovery-actions'), reload = element(doc, 'button', 'gws-button', () => t('item.reloadAction'));
@@ -458,9 +459,9 @@ export async function mountItemSheet(block, system = {}) {
     reload.addEventListener('click', async () => {
       reload.disabled = true; errorNotice.hidden = true;
       try {
-        const current = await api.items.get(context.itemId, {}, optionsFor(signal));
+        const current = await read();
         if (disposed || signal?.aborted || !modal.isConnected) return;
-        if (controller.reload({...current, canEdit: current.canEdit === true && context.canEdit !== false})) {
+        if (controller.reload(current)) {
           notice.hidden = true; recovery.hidden = true; render(); await modal.close();
         }
       } catch (error) { if (!disposed && !signal?.aborted) { bindTranslation(errorNotice, 'textContent', () => t('sheet.loadError')); errorNotice.hidden = false; } }
@@ -469,22 +470,15 @@ export async function mountItemSheet(block, system = {}) {
     body.append(message, errorNotice, actions); modal.append(body); cancel.focus();
   }, optionsFor(signal));
   root.replaceChildren(shell); render();
-  const window = root.closest('.item-sheet,.gw-window') || root;
-  const flushHandler = event => event.detail?.waitUntil(flush().catch(error => { showError(error); throw error; }));
-  window.addEventListener('gravewright:sheet-flush', flushHandler, optionsFor(signal));
-  async function refresh() {
+  const finishing = window.beforeClose(() => flush().catch(error => { showError(error); throw error; }));
+  /** Another change of the document: this window already read it. */
+  function refresh() {
     if (disposed || signal?.aborted || controller.dirty || controller.saving) return;
-    if (refreshing) return refreshing;
-    refreshing = (async () => {
-      const current = await api.items.get(context.itemId, {}, optionsFor(signal));
-      if (disposed || signal?.aborted) return;
-      if (current.version !== controller.item.version || current.canEdit !== controller.item.canEdit) {
-        if (controller.replace({...current, canEdit: current.canEdit === true && context.canEdit !== false})) render();
-      }
-    })().finally(() => { refreshing = undefined; });
-    return refreshing;
+    const current = shown();
+    if (current.version < controller.item.version || current.version === controller.item.version && current.canEdit === controller.item.canEdit) return;
+    if (controller.replace(current)) render();
   }
-  const unsubscribe = api.events?.on('items.changed', () => { void refresh().catch(showError); });
+  const changes = window.onChange(refresh);
   const unsubscribeLanguage = system.subscribeLanguage?.(() => {
     if (disposed || signal?.aborted) return;
     refreshTranslations(shell); editor?.refreshLanguage();
@@ -492,11 +486,8 @@ export async function mountItemSheet(block, system = {}) {
   });
   function dispose() {
     if (disposed) return;
-    disposed = true; controller.dispose(); unsubscribe?.(); unsubscribeLanguage?.();
-    window.removeEventListener('gravewright:sheet-flush', flushHandler);
-    system.listeners?.delete(refresh);
+    disposed = true; controller.dispose(); changes.remove(); finishing.remove(); unsubscribeLanguage?.();
   }
-  signal?.addEventListener('abort', dispose, {once: true}); block.onDispose?.(dispose);
-  system.listeners?.add(refresh);
+  signal?.addEventListener('abort', dispose, {once: true});
   return {flush, refresh, dispose};
 }

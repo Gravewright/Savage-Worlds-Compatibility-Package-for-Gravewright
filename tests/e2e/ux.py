@@ -16,6 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from review_server import MODULE, default_archive, host_root, enter
 from swade import close_actor, close_item, edit, edit_item, fingerprint, open_actor, open_item, read_actor, start_fixture
+from windows import close_control, titled, window_of
 
 
 LABELS = json.loads((MODULE / "locales" / "pt-BR.json").read_text(encoding="utf-8"))
@@ -23,7 +24,7 @@ SCOPED_API = "**/api/tables/*/modules/gravewright.savage-worlds/api"
 
 
 def modal(page, title):
-    return page.locator(".gws-modal").filter(has=page.get_by_role("heading", name=title, exact=True))
+    return titled(page, title)
 
 
 def finish_modals(page):
@@ -34,7 +35,7 @@ def finish_modals(page):
         if done.count() and done.is_visible():
             done.click()
         else:
-            panel.locator(".gws-modal-close").click()
+            close_control(panel).click()
         page.wait_for_function("count=>document.querySelectorAll('.gws-modal').length<count", arg=count)
 
 
@@ -47,7 +48,7 @@ def assert_sheet_focus(page):
 def create_form(page):
     panel = page.locator(".gws-modal").filter(has=page.locator('[data-gws-item-field="core.name"]'))
     expect(panel).to_be_visible()
-    assert panel.evaluate("element=>element.tagName") == "SECTION"
+    assert window_of(panel).evaluate("element=>element.tagName") == "SECTION"
     return panel
 
 
@@ -190,7 +191,7 @@ def test_ux(seed, output):
         sheet.locator(".gws-skills [data-entry-id] .gws-skill-name").click()
         embedded = gm.locator(".gws-modal").last
         embedded.locator('[data-gws-item-field="description"]').fill("Nova anotação somente na cópia.")
-        embedded.locator(".gws-modal-close").click()
+        close_control(embedded).click()
         expect(embedded).to_have_count(0)
         assert_sheet_focus(gm)
         focused_row = gm.evaluate("()=>({tag:document.activeElement?.tagName,text:document.activeElement?.textContent?.slice(0,100),tab:document.activeElement?.dataset.gwsTab,entry:document.activeElement?.closest('[data-entry-id]')?.dataset.entryId})")

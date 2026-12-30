@@ -191,7 +191,6 @@ def main() -> None:
     parser.add_argument("--translator-zip", type=Path)
     parser.add_argument("--with-card-deck", action="store_true", help="Seed 54 native cards with test front images in the disposable fixture.")
     parser.add_argument("--new-table", action="store_true", help="Leave the table without its first configuration.")
-    parser.add_argument("--legacy-companion", action="store_true", help="Exercise migration from the old server-only activation without deleting its installed archive.")
     parser.add_argument("--fixture", type=Path)
     parser.add_argument("--seed", type=Path)
     parser.add_argument("--port", type=int, default=30019)
@@ -208,7 +207,7 @@ def main() -> None:
     configure_environment(root, fixture, port)
     sys.path.insert(0, str(MODULE / 'tests'))
     from package_fixture import prepare_installed_system
-    prepare_installed_system(root, archive, legacy_companion=args.legacy_companion)
+    prepare_installed_system(root, archive)
     seed = create_fixture(root, fixture, archive, args.translator_zip, with_card_deck=args.with_card_deck, configured=not args.new_table)
     seed["base"] = f"http://127.0.0.1:{port}"
     seed_file = (args.seed or fixture / "seed.json").resolve()

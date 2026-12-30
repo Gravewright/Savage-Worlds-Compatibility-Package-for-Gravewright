@@ -101,9 +101,7 @@ export function targetActions(env) {
     body.append(el(doc, 'p', 'gws-field-hint', () => t('target.sourceHint', {name: getName()})), search, detail, notice, message, list,
       button( () => t('common.cancel'), () => node.close())); node.append(body);
     let entries = [], selectedEntry, reading, closingDuringRead = false, loading = false;
-    node.addEventListener('gravewright:sheet-flush', event => {
-      if (reading) {closingDuringRead = true; event.detail.waitUntil(reading);}
-    });
+    node.beforeClose(() => {if (reading) closingDuringRead = true; return reading;});
     function showError(failure) {
       if (signal?.aborted || !node.isConnected) return;
       bindTranslation(notice, 'textContent', () => t(failure.code === 'conflict' ? 'target.targetChanged' : failure.code === 'forbidden' ? 'target.readOnlyTarget' : 'target.loadError')); notice.hidden = false;

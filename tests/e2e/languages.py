@@ -15,6 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from review_server import MODULE, default_archive, host_root, enter
 from swade import edit, edit_item, fingerprint, start_fixture, open_actor, close_actor, open_item, close_item, read_actor
+from windows import close_control, title_of
 from tracker import show_tracker
 from customization import open_customization, close_customization
 from branding import NOTICE, PUBLIC_NAME
@@ -74,10 +75,10 @@ def assert_actor_labels(page, seed, labels, role='gm'):
     edit_name = labels['sheet.editAttribute'].replace('{name}', labels['attribute.agility'])
     sheet.get_by_role('button', name=edit_name, exact=True).click()
     editor = page.locator('.gws-modal').last
-    expect(editor.locator('.gws-modal-title h2')).to_have_text(edit_name)
-    expect(editor.locator('.gws-modal-close')).to_have_attribute('aria-label', labels['common.close'])
+    expect(title_of(editor)).to_have_text(edit_name)
+    expect(close_control(editor)).to_have_attribute('aria-label', labels['common.close'])
     expect(editor.locator('label').first).to_contain_text(labels['common.die'])
-    editor.locator('.gws-modal-close').click()
+    close_control(editor).click()
     expect(sheet.locator('[data-gws-path="notes"]')).to_have_value('Settings · Action / Ação / Acción')
     return window
 
@@ -95,10 +96,7 @@ def assert_item_labels(page, item, labels):
 
 def assert_customization_labels(page, labels, output, locale, role='gm'):
     modal = open_customization(page)
-    expect(modal.locator('.gws-modal-title h2')).to_have_text(labels['settings.title'])
-    host_language = json.loads(page.locator('#gravewright-language').text_content())
-    reset_label = host_language['messages'].get('Reset window layout', 'Reset window layout')
-    expect(modal.locator('[data-window-action="reset"]')).to_have_attribute('aria-label', reset_label)
+    expect(title_of(modal)).to_have_text(labels['settings.title'])
     for theme in ('ivory', 'gravewright', 'adventure'):
         expect(modal.locator(f'[data-gws-theme="{theme}"] strong')).to_have_text(labels[f'settings.deck.{theme}.title'])
     expect(modal.get_by_text(labels['settings.usePowerPoints'], exact=True)).to_be_visible()

@@ -1,7 +1,4 @@
 /* The character sheets and the item sheets: one banner, fixed numbers and one scrolling panel. */
-.gw-window:is(.actor-directory__sheet,.token-sheet):has(.gws-board):not(.gw-window--detached,.gw-window--minimized){
-  box-sizing:border-box;width:min(840px,calc(100vw - 32px));height:min(720px,calc(100dvh - 32px));left:max(16px,calc((100vw - 840px)/2));
-}
 .gws-sheet.gws-board{
   --gws-rule:#d9a8652e;position:relative;display:flex;flex-direction:column;height:100%;min-height:0;padding:var(--space-0);
   overflow:hidden;font:13px/1.35 var(--gws-font);container:gws / inline-size;
@@ -211,10 +208,7 @@
 .gws-board .gws-pip:hover:not(:disabled)::before{box-shadow:0 0 0 2px #ffffff26;}
 
 /* items: read what is there, edit everything on one page */
-.ownership-modal-overlay>.table-form-modal.item-sheet:has(.gws-item-sheet),
-.ownership-modal-overlay>.table-modal-window.gws-modal:has(.gws-item-editor){width:min(600px,calc(100vw - 32px));height:auto;min-height:0;max-height:min(720px,calc(100dvh - 32px));overflow:hidden;}
-.item-sheet:has(.gws-item-sheet)>form{height:auto;flex:0 0 auto;}
-.item-sheet:has(.gws-item-sheet)>.gw-module-surface{min-height:0;overflow:auto;padding:var(--space-0);}
+.gws-modal:has(.gws-item-editor){display:flex;flex-direction:column;overflow:hidden;}
 .gws-item-sheet{position:relative;padding:var(--space-0);}
 .gws-modal:has(.gws-item-editor) .gws-modal-body{gap:var(--space-0);min-height:0;padding:var(--space-0);overflow:auto;}
 .gws-modal:has(.gws-item-editor) .gws-modal-body>.gws-field{padding:var(--space-3) var(--space-4) var(--space-0);}

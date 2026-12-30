@@ -1,66 +1,36 @@
 """Target actions through actual SDK adapters, native modals and dice facts."""
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import os
-from pathlib import Path
 import sys
-from threading import Thread
-from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from browser_fixture import HOST, served
+
 
 def main():
-    source = Path(__file__).resolve().parents[1]
-    override = os.environ.get('GRAVEWRIGHT_TEST_HOST_ROOT')
-    candidates = [Path(override)] if override else source.parents
-    host = next((path.resolve() for path in candidates if (path / 'manage.py').is_file() and (path / 'gravewright').is_dir()), None)
-    if host is None:
-        raise RuntimeError('Set GRAVEWRIGHT_TEST_HOST_ROOT to a Gravewright checkout containing manage.py and gravewright/.')
-    sys.path.insert(0, str(host))
+    sys.path.insert(0, str(HOST))
     from gravewright.dice.engine import evaluate
-    modules = host / 'gravewright/modules/static/gravewright_modules'
-
-    class Handler(SimpleHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass
-
-        def translate_path(self, path):
-            path = urlsplit(path).path
-            if path == '/host/table-modal.js':
-                return str(host / 'gravewright/table/static/gravewright_table/modal.js')
-            if path == '/static/gravewright_web/escape.js':
-                return str(host / 'gravewright/web/static/gravewright_web/escape.js')
-            if path.startswith('/host/modules/'):
-                target = (modules / path.removeprefix('/host/modules/')).resolve()
-                if target.is_relative_to(modules.resolve()):
-                    return str(target)
-            return super().translate_path(path)
 
     def facts(expression, scenario):
         values = iter([0, 0] if scenario == 'critical' else [0.999, 0.375, 0.5] if scenario == 'raise' else [0.45, 0.5])
         return evaluate(expression, random_source=lambda: next(values, 0.4))
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=str(source)))
-    Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with served() as address:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(viewport={'width': 1280, 'height': 1000})
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.expose_function('nativeDiceFacts', facts)
-            page.goto(f'http://127.0.0.1:{server.server_port}/')
-            page.add_style_tag(path=str(source / 'styles.css'))
+            page.goto(address)
             page.add_style_tag(content='.ownership-modal-overlay{position:fixed;inset:0;display:grid;place-items:center;background:#0008}')
             result = page.evaluate(r"""async () => {
               const {targetActions}=await import('/target-actions.js');
               const {actorActions}=await import('/actor-actions.js');
               const {createSheet,createItemSheet}=await import('/model.js');
-              const {openModal,el}=await import('/ui.js');
-              const {mountModal}=await import('/host/table-modal.js');
-              const {createUiApi}=await import('/host/modules/modal-api.js');
-              const {createDomainApi}=await import('/host/modules/domain-api.js');
+              const {el}=await import('/ui.js');
+              const {hostWindows}=await import('/tests/support/windows.js');
+              const {openModal}=await import('/host.js');
+              const {createDomainApi}=await import('/static/gravewright_modules/domain-api.js');
               const words=await fetch('/locales/en.json').then(r=>r.json());
               const t=(key,params={})=>Object.entries(params).reduce((s,[k,v])=>s.replaceAll('{'+k+'}',v),words[key]||key);
               const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
@@ -68,10 +38,10 @@ def main():
               const find=(scope,key)=>[...scope.querySelectorAll('button')].find(button=>button.textContent===t(key));
               const click=async(scope,key)=>{const control=find(scope,key);if(!control)throw Error('Missing button '+key);control.click();await until(()=>control.getAttribute('aria-busy')!=='true',key);return control;};
               const field=(scope,key)=>scope.querySelector('[data-gws-target-option="'+key+'"]');
-              let abort,documents,stats,actions,lastConfig,scenario,loseSave,holdRead;
+              let host,documents,stats,actions,lastConfig,scenario,loseSave,holdRead;
               function skill(id,name,role='',attribute='smarts') {return {id,type:'skill',name,data:{...createItemSheet('skill'),die:8,modifier:0,attribute,role}};}
               async function setup(role='gm') {
-                abort?.abort();await tick();abort=new AbortController();scenario='success';loseSave=false;holdRead=null;lastConfig=null;
+                host?.stop();await tick();scenario='success';loseSave=false;holdRead=null;lastConfig=null;
                 const source=createSheet();source.skills=[skill('source-a','User authored A'),skill('source-h','Arbitrary medic label','healing')];
                 const recipient=createSheet();recipient.skills=[skill('target-s','User authored target trait')];recipient.resources.wounds=3;
                 recipient.status.holding=true;recipient.status.incapacitated=true;recipient.status.bleedingOut=true;recipient.notes='Retain this note';
@@ -80,10 +50,9 @@ def main():
                   ['read-only',{id:'read-only',name:'Readable ally',canOpen:true,canEdit:false,version:2,sheetVersion:2,data:createSheet()}],
                   ['token:independent',{id:'recipient',tokenId:'independent',name:'Independent ally',canOpen:true,canEdit:true,version:7,sheetVersion:31,data:structuredClone(recipient)}]]);
                 stats={reads:[],payloads:[],saves:0,rolls:0,refreshes:0};const receipts=new Map();
-                const links=new Set(),life={signal:abort.signal,check(){if(abort.signal.aborted)throw Error('stale_context');},link(fn){links.add(fn);return()=>links.delete(fn);}};
-                const ui=createUiApi(life,{}, {mountModal,document});
+                const windows=host=await hostWindows(),{signal}=windows;
                 const call=async(domain,method,payload,options={})=>{
-                  life.check();
+                  if(signal.aborted)throw Error('stale_context');
                   if(domain==='actors'&&method==='state')return {actors:[...documents.values()].filter(view=>!view.tokenId).map(({data,...view})=>view)};
                   if(domain==='tokens'&&method==='state')return {tokens:[{id:'independent',actorId:'recipient',name:'Independent ally',linkMode:'snapshot',canControl:true,canOpenSheet:true},
                     {id:'linked',actorId:'recipient',name:'Linked alias',linkMode:'linked',canControl:true,canOpenSheet:true}]};
@@ -107,12 +76,12 @@ def main():
                   if(domain==='dice'&&method==='roll') {stats.rolls++;return {id:'roll-'+stats.rolls,roll:{result:await nativeDiceFacts(payload.expression,scenario)}};}
                   throw Error('Unexpected SDK operation '+domain+'.'+method);
                 };
-                const api=createDomainApi(call,{ui,i18n:{t}});
+                const api={...createDomainApi(call,{i18n:{t}}),screen:windows.screen,signal};
                 const button=(text,run,disabled=false)=>{const node=el(document,'button','gws-button',text);node.type='button';node.disabled=disabled;
                   node.onclick=()=>{node.disabled=true;node.setAttribute('aria-busy','true');Promise.resolve().then(run).catch(()=>{}).finally(()=>{
                     node.removeAttribute('aria-busy');node.disabled=disabled||node.dataset.gwsActionLocked==='true'||node.dataset.gwsTemporarilyDisabled==='true';});};return node;};
                 const context={actorId:'source',sceneId:'scene',role,systemId:'gravewright.savage-worlds'},getSheet=()=>documents.get('source').data;
-                const env={doc:document,api,context,signal:abort.signal,t,button,modal:title=>openModal(api,document,title,abort.signal,t('common.close')),
+                const env={doc:document,api,context,signal,t,button,modal:(title,options)=>openModal({api,styles:windows.styles},title,{signal,...options}),
                   canEdit:()=>true,getSheet,getName:()=>documents.get('source').name,flush:async()=>{},replaceSheet:async data=>{documents.get('source').data=data;},
                   onTargetSaved:async()=>{stats.refreshes++;}};
                 const actor=actorActions(env);actions=targetActions({...env,trait:(data,config)=>{lastConfig=config;return actor.trait(data,config);}});
@@ -165,7 +134,7 @@ def main():
               const row=modal.querySelector('[data-gws-target-key="actor:recipient"]');find(row,'target.select').click();await until(()=>stats.reads.length===1,'pending target read');
               window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await tick();if(!modal.isConnected)throw Error('Escape skipped pending authorized read');
               release();await until(()=>!modal.isConnected,'cancelled target picker');await tick();if(lastConfig||document.querySelector('.gws-modal'))throw Error('Cancelled picker opened a delayed roll');
-              abort.abort();if(document.querySelector('dialog'))throw Error('Browser dialog created');
+              host.stop();if(document.querySelector('dialog'))throw Error('Browser dialog created');
               return {nativeSDK:true,nativeDice:true,targetSkills:true,supportReceiptRetry:true,testsSkillsOnly:true,healingConfirmations:true,
                 healingRole:true,independentTokens:true,playerSupportRollOnly:true,playerPermissionGuard:true,legacyEffectsPreserved:true,pendingEscape:true,noDialog:true};
             }""")
@@ -173,9 +142,6 @@ def main():
             assert not errors, errors
             print({'pageErrors': errors})
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 if __name__ == '__main__':

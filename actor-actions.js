@@ -34,15 +34,15 @@ export function actorActions(env) {
     if (choices || type === 'checkbox') node.disabled = !canEdit(); else node.readOnly = !canEdit();
     body.append(wrap); return node;
   }
-  function pane(title) {
-    const node = modal(title), body = el(doc, 'div', 'gws-modal-body'), form = el(doc, 'div', 'gws-rule-grid');
+  function pane(title, width = 520) {
+    const node = modal(title, {width}), body = el(doc, 'div', 'gws-modal-body'), form = el(doc, 'div', 'gws-rule-grid');
     node.classList.add('gws-rule-modal');
     const message = el(doc, 'p', 'gws-rule-result'), error = el(doc, 'p', 'gws-notice');
     message.setAttribute('role', 'status'); error.setAttribute('role', 'alert'); error.hidden = true;
     const actionBar = el(doc, 'div', 'gws-rule-actions');
     body.append(form, error, message, actionBar); node.append(body);
     let pending,failedAction;const controls=[];
-    node.addEventListener('gravewright:sheet-flush', event => {if (pending) event.detail.waitUntil(pending);});
+    node.beforeClose(() => pending);
     function action(key, run, {disabled = false} = {}) {
       const control = button( () => label(key), async () => {
         if (pending) return pending;
@@ -104,7 +104,7 @@ export function actorActions(env) {
     }};
   }
   function trait(traitData, config = {}) {
-    const paneUI = pane(() => config.labelText?.() || config.label || label('traitRoll'));
+    const paneUI = pane(() => config.labelText?.() || config.label || label('traitRoll'), config.attack ? 640 : 520);
     const {form,message,action} = paneUI;
     const difficulty = input(form,'target',config.target ?? 4,{min:1,step:1}), modifier = input(form,'situational',0);
     const actions = input(form,'actions',1,{min:1,max:3,step:1}), running = input(form,'running',false,{type:'checkbox'});

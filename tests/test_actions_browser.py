@@ -1,71 +1,34 @@
 """Exercise actor actions with real SDK modals and deterministic native dice facts."""
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import os
-from pathlib import Path
 import sys
-from threading import Thread
-from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
-
-def find_host_root(source):
-    override = os.environ.get('GRAVEWRIGHT_TEST_HOST_ROOT')
-    candidates = [Path(override)] if override else source.parents
-    for candidate in candidates:
-        root = candidate.resolve()
-        if (root / 'manage.py').is_file() and (root / 'gravewright').is_dir():
-            return root
-    raise RuntimeError('Set GRAVEWRIGHT_TEST_HOST_ROOT to a Gravewright checkout containing manage.py and gravewright/.')
+from browser_fixture import HOST, served
 
 
 def main():
-    source = Path(__file__).resolve().parents[1]
-    host = find_host_root(source)
-    sys.path.insert(0, str(host))
+    sys.path.insert(0, str(HOST))
     from gravewright.dice.engine import evaluate
-    modules = host / 'gravewright/modules/static/gravewright_modules'
-
-    class Handler(SimpleHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass
-
-        def translate_path(self, path):
-            path = urlsplit(path).path
-            if path == '/host/table-modal.js':
-                return str(host / 'gravewright/table/static/gravewright_table/modal.js')
-            if path == '/static/gravewright_web/escape.js':
-                return str(host / 'gravewright/web/static/gravewright_web/escape.js')
-            if path.startswith('/host/modules/'):
-                target = (modules / path.removeprefix('/host/modules/')).resolve()
-                if target.is_relative_to(modules.resolve()):
-                    return str(target)
-            return super().translate_path(path)
 
     def facts(expression, scenario):
         values = iter([0, 0] if scenario == 'critical' else [0.3, 0.3] if scenario == 'failure' else [0.6, 0.6])
         return evaluate(expression, random_source=lambda: next(values, 0.4))
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=str(source)))
-    Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with served() as address:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(viewport={'width': 1280, 'height': 1000})
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.expose_function('nativeDiceFacts', facts)
-            page.goto(f'http://127.0.0.1:{server.server_port}/')
-            for style in ('styles.css', 'sheet.css'):
-                page.add_style_tag(path=str(source / style))
+            page.goto(address)
             page.add_style_tag(content='.ownership-modal-overlay{position:fixed;inset:0;display:grid;place-items:center;background:#0008}')
             result = page.evaluate(r"""async () => {
               const {mountActorSheet}=await import('/sheet.js');
               const {createSheet,createItemSheet}=await import('/model.js');
-              const {mountModal}=await import('/host/table-modal.js');
-              const {createUiApi}=await import('/host/modules/modal-api.js');
-              const {createDomainApi}=await import('/host/modules/domain-api.js');
+              const {hostWindows,openSheet,titleOf}=await import('/tests/support/windows.js');
+              const {openModal}=await import('/host.js');
+              const {createDomainApi}=await import('/static/gravewright_modules/domain-api.js');
               const locales=Object.fromEntries(await Promise.all(['en','pt-BR','es'].map(async locale=>[locale,await fetch('/locales/'+locale+'.json').then(r=>r.json())])));
               let language='en';const languageListeners=new Set();
               const t=(key,params={})=>Object.entries(params).reduce((s,[k,v])=>s.replaceAll('{'+k+'}',v),locales[language][key]||key);
@@ -80,11 +43,11 @@ def main():
               const settingsModal=async root=>{await editing(root);root.querySelector('[data-gws-settings]').click();await until(()=>document.querySelector('.gws-modal'),'character settings');return document.querySelector('.gws-modal');};
               const reserve=root=>root.querySelector('[data-gws-path="resources.powerPoints"]');
               const doc_key=(node,key)=>node.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
-              let abort,wrapper,view,stats,scenario,failRoll,failSave,loseSave,holdRoll,mounted,settings;
+              let host,wrapper,view,stats,scenario,failRoll,failSave,loseSave,holdRoll,mounted,settings;
               const receipts=new Map(),saveReceipts=new Map();
               async function setup({shaken=false,power=false,healing=false,device=false,canEdit=true,tableSettings={},ruleOverrides,points=10,currency='',woundCapacity,arcanePools=[],skillRows,encumbered=false,restrained=false}={}){
-                abort?.abort();wrapper?.remove();await tick();
-                abort=new AbortController();const data=createSheet();data.status.shaken=shaken;data.resources.bennies=3;
+                host?.stop();wrapper?.remove();await tick();
+                const data=createSheet();data.status.shaken=shaken;data.resources.bennies=3;
                 if(power || healing || device)data.skills=[{id:'owned-skill',type:'skill',name:'User authored skill',data:{...createItemSheet('skill'),die:healing?12:8,modifier:0,attribute:'smarts',role:healing?'healing':'arcane'}}];
                 if(skillRows)data.skills=structuredClone(skillRows);data.load.encumbered=encumbered;data.status.entangled=restrained;
                 if(power || device){data.resources.powerPoints=points;data.resources.powerPointsMax=10;data.powers=[{id:'owned-power',sourceId:'library-power',type:'power',name:'User authored power',data:{...createItemSheet('power'),powerPoints:2,durationRounds:3,skillId:device?'':'owned-skill'}}];}
@@ -95,10 +58,9 @@ def main():
                 if(healing)data.resources.wounds=3;
                 view={id:'actor',name:'A'.repeat(120),actorType:'character',type:'character',canEdit,version:1,sheetVersion:1,data};
                 stats={rollCalls:0,published:0,saves:0,successfulSaves:0,requestIds:[],saveIds:[],rollExpressions:[],reads:0,payloads:[]};receipts.clear();saveReceipts.clear();scenario='success';failRoll=false;failSave=false;loseSave=false;holdRoll=null;
-                const linked=new Set(),life={signal:abort.signal,check(){if(abort.signal.aborted)throw Error('stale_context');},link(fn){linked.add(fn);return()=>linked.delete(fn);}};
-                const ui=createUiApi(life,{}, {mountModal,document});
+                const windows=host=await hostWindows(),{signal}=windows;
                 const call=async(domain,method,payload,options={})=>{
-                  life.check();
+                  if(signal.aborted)throw Error('stale_context');
                   if(domain==='actors'&&method==='sheet'){stats.reads++;return structuredClone(view);}
                   if(domain==='actors'&&method==='state')return {actors:[{id:view.id,name:view.name,canOpen:true,canEdit:view.canEdit,version:view.version,sheetVersion:view.sheetVersion}]};
                   if(domain==='actors'&&method==='saveSheet'){
@@ -123,11 +85,11 @@ def main():
                   if(domain==='items'&&method==='state')return {items:[]};
                   throw Error('Unexpected SDK operation '+domain+'.'+method);
                 };
-                const api=createDomainApi(call,{ui,events:{on:()=>()=>{}},i18n:{t,get locale(){return language;}}});
+                const api={...createDomainApi(call,{i18n:{t,get locale(){return language;}}}),screen:windows.screen,signal};
                 wrapper=document.createElement('section');wrapper.className='gw-window';const root=document.createElement('div');wrapper.append(root);document.body.append(wrapper);
                 const listeners=new Set();settings={current:{schemaVersion:1,currency:{enabled:true,label:''},rules:{noPowerPoints:false,woundCap:false},...structuredClone(tableSettings)},listeners,
                   subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);},update(value){settings.current=structuredClone(value);for(const fn of listeners)fn(settings.current);}};
-                mounted=await mountActorSheet({root,context:{actorId:'actor',actorType:'character',role:'gm',systemId:'gravewright.savage-worlds',tableId:'table'},api,signal:abort.signal},{listeners:new Set(),settings,
+                mounted=await mountActorSheet({root,context:{actorId:'actor',actorType:'character',role:'gm',systemId:'gravewright.savage-worlds'},api,signal,sheet:openSheet('actor',wrapper,()=>view)},{settings,openModal:(title,options)=>openModal({api,styles:windows.styles},title,options),
                   subscribeLanguage(callback){languageListeners.add(callback);return()=>languageListeners.delete(callback);}});
                 return root;
               }
@@ -210,7 +172,7 @@ def main():
               }
               for(const key of ['rules.runningRoll','rules.rest','rules.recover.natural','rules.deviceAdjustments']){
                 const opened=await openAction(root,key);
-                if(!opened||document.querySelectorAll('.gws-modal').length!==1||opened.querySelector('h2').textContent!==t(key))throw Error('Secondary action did not replace the actions modal: '+key);
+                if(!opened||document.querySelectorAll('.gws-modal').length!==1||titleOf(opened)!==t(key))throw Error('Secondary action did not replace the actions modal: '+key);
                 await opened.close();await until(()=>!opened.isConnected,'close '+key);
                 if(document.activeElement!==actionsButton(root))throw Error('Closing secondary '+key+' did not return focus to Actions');
               }
@@ -348,7 +310,7 @@ def main():
               const beforeSettingsSaves=stats.saves;settings.update({...settings.current,rules:{noPowerPoints:false,woundCap:false}});
               await until(()=>reserve(root),'live rule refresh');
               if(stats.saves!==beforeSettingsSaves||view.data.resources.powerPoints!==8||view.data.resources.currency!=='17.5'||view.data.arcanePools[0].current!==3)throw Error('Live rule refresh rewrote actor resources');
-              abort.abort();if(settings.listeners.size)throw Error('Sheet retained its settings subscription after disposal');
+              host.stop();if(settings.listeners.size)throw Error('Sheet retained its settings subscription after disposal');
               root=await setup({power:true,points:4});modal=await openAction(root,'rules.rest');
               settings.update({...settings.current,rules:{noPowerPoints:true,woundCap:false}});
               await click(modal,'rules.recoverPPBenny');await click(modal,'rules.recoverPP');
@@ -366,7 +328,7 @@ def main():
               const difficulty=modal.querySelector('[data-gws-rule=target]');difficulty.value='7';difficulty.focus();holdRoll={promise:new Promise(resolve=>release=resolve)};
               find(modal,'rules.roll').click();await until(()=>stats.rollCalls===1,'language roll pending');const rollBefore=stats.rollCalls,saveBefore=stats.saves,pendingFocus=document.activeElement;
               changeLanguage('es');
-              if(modal.querySelector('h2').textContent!==t('attribute.agility')||find(modal,'rules.roll').getAttribute('aria-busy')!=='true'||modal.querySelector('[data-gws-rule=target]')!==difficulty||difficulty.value!=='7'||document.activeElement!==pendingFocus||stats.rollCalls!==rollBefore||stats.saves!==saveBefore)throw Error('Language change recreated or restarted a pending actor action');
+              if(titleOf(modal)!==t('attribute.agility')||find(modal,'rules.roll').getAttribute('aria-busy')!=='true'||modal.querySelector('[data-gws-rule=target]')!==difficulty||difficulty.value!=='7'||document.activeElement!==pendingFocus||stats.rollCalls!==rollBefore||stats.saves!==saveBefore)throw Error('Language change recreated or restarted a pending actor action');
               find(modal,'common.done').focus();
               release();await until(()=>!find(modal,'rules.roll').getAttribute('aria-busy'),'translated pending completion');
               if(document.activeElement!==find(modal,'common.done'))throw Error('Completed action stole focus from another control already chosen while the roll was pending');
@@ -376,7 +338,7 @@ def main():
               const ownedDescription=modal.querySelector('[data-gws-item-field=description]');ownedDescription.value='Power Points';ownedDescription.dispatchEvent(new Event('input',{bubbles:true}));ownedDescription.focus();ownedDescription.setSelectionRange(0,5);const ownedLabel=ownedDescription.closest('label').querySelector('span');
               changeLanguage('pt-BR');if(ownedLabel.textContent!==t('item.field.description')||modal.querySelector('[data-gws-item-field=description]')!==ownedDescription||ownedDescription.value!=='Power Points'||document.activeElement!==ownedDescription||ownedDescription.selectionEnd!==5)throw Error('Owned item translation replaced draft or selected input');
               await modal.close();changeLanguage('en');
-              abort.abort();await tick();
+              host.stop();await tick();
               if(languageListeners.size)throw Error('Actor retained language subscriptions after disposal');
               if(document.querySelector('dialog'))throw Error('A browser dialog was created');
               return {nativeSDK:true,nativeDiceFacts:true,receiptRetry:true,criticalLock:true,pendingEscape:true,soakBennyRetry:true,applyRetry:true,
@@ -393,9 +355,6 @@ def main():
             assert not errors, errors
             print({'pageErrors': errors})
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 if __name__ == '__main__':

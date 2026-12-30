@@ -19,14 +19,13 @@ export function validateDeckCatalog(catalog) {
   }
   return catalog;
 }
-export function createDeckImporter({api, host, assets, storage}) {
+export function createDeckImporter({api, assets, storage}) {
   let busy = false;
   const key = themeId => `deck.import.${themeId}`;
   async function record(themeId) {return storage.user.get(key(themeId));}
   async function importTheme(theme, {name, onProgress = () => {}, signal} = {}) {
     if (busy) throw fail('operation-busy');
     if (!ids.has(theme?.id) || theme.cards?.length !== 54) throw fail('deck-catalog-invalid');
-    if (!host?.call) throw fail('host-update-required');
     if (!(await api.cards.state()).isGM) throw fail('permission_denied');
     busy = true;
     try {
@@ -45,9 +44,9 @@ export function createDeckImporter({api, host, assets, storage}) {
       async function upload(file) {
         const bytes = await assets.bytes(file.path); check();
         const content = new File([bytes], file.path.split('/').at(-1), {type:file.path.endsWith('.webp') ? 'image/webp' : 'image/png'});
-        const uploaded = await host.call('card.asset.upload', {file:content,purpose:file.purpose});
-        if (!uploaded?.assetId) throw fail('invalid_data');
-        return [file.path, uploaded.assetId];
+        const uploaded = await api.cards.uploadAsset({file:content,purpose:file.purpose});
+        if (!uploaded?.id) throw fail('invalid_data');
+        return [file.path, uploaded.id];
       }
       for (let index = 0; index < files.length; index += PARALLEL) {
         check(); const batch = files.slice(index, index + PARALLEL), missing = batch.filter(file => !saved.value.assets[file.path]);

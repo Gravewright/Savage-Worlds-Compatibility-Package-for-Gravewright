@@ -81,6 +81,7 @@ def review(page, seed, output, locale, sizes, actors, templates):
 
     for width, height in sizes:
         page.set_viewport_size({'width': width, 'height': height})
+        page.wait_for_timeout(200)  # The host fits the open windows to the new viewport first.
         for name, actor in actors.items():
             window = open_actor(page, actor)
             expect(window.locator('.gws-frame')).to_be_visible(timeout=15000)

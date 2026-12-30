@@ -22,7 +22,7 @@ export const npcBennyTarget = view => view.actorType === 'npc' || view.data?.pro
   || ['ally', 'enemy'].includes(view.data?.profile?.role);
 
 /** Native APIs retain authorization and transaction boundaries; table storage never contains hidden card faces. */
-export function createTrackerController({ api, storage, sceneId, settings, compatibility, t = key => key }) {
+export function createTrackerController({ api, storage, sceneId, settings, t = key => key }) {
   const key = `initiative.scene.${safePart(sceneId)}`;
   const intentKey = `${key}.intent.pending`, acknowledgedIntents = new Set();
   // Sheets already read here, reused while the table reports the same revision.
@@ -206,7 +206,7 @@ export function createTrackerController({ api, storage, sceneId, settings, compa
     if (!ready) await refresh();
     if (!cards.isGM) throw error('permission_denied');
     const progressesCombat = !kind.startsWith('gm-benny-');
-    if (progressesCombat) {requireRunning(); await compatibility?.assertReady();}
+    if (progressesCombat) {requireRunning();}
     const owner = await ownerId();
     const pending = publicRecord?.value?.operation;
     if (pending && (pending.owner !== owner || pending.kind !== kind || requestedId && pending.id !== requestedId)) throw error('operation-busy');

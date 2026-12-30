@@ -5,7 +5,7 @@ import {validateProgressLedger} from './mechanics.js';
 
 const DICE = [4, 6, 8, 10, 12];
 export function openCharacterSettings({doc,t,modal,button,iconButton,field,choice,toggle,ruleChoice,section,canEdit,draft,changed,mark,locale}) {
-  const node=modal( () => t('rules.characterSettings')),body=el(doc,'div','gws-modal-body'),grid=el(doc,'div','gws-rule-grid');
+  const node=modal( () => t('rules.characterSettings'),{width:620}),body=el(doc,'div','gws-modal-body'),grid=el(doc,'div','gws-rule-grid');
   body.append(grid);node.classList.add('gws-character-settings');node.append(body);
   grid.append(choice('profile.kind', () => t('rules.profileKind'),[['wild-card', () => t('rules.wildCard')],['extra', () => t('rules.extra')]]),toggle('calculation.automatic', () => t('rules.automatic')),
     choice('profile.role', () => t('rules.profileRole'),[['player', () => t('rules.rolePlayer')],['ally', () => t('rules.roleAlly')],['enemy', () => t('rules.roleEnemy')]]),

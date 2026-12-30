@@ -1,7 +1,7 @@
 import {ITEM_TYPES, createSheet, createItemSheet, normalizeSheet, normalizeItemSheet, itemToRow, collectionForType, canonicalItemType} from './model.js';
 import {itemEditor} from './item-editor.js';
 import {createSaveQueue} from './persistence.js';
-import {DOCUMENT_NAME_MAX, el, icon, get, set, openModal, bindTranslation, refreshTranslations, bindNameOrder} from './ui.js';
+import {DOCUMENT_NAME_MAX, el, icon, get, set, bindTranslation, refreshTranslations, bindNameOrder} from './ui.js';
 import {createItemWorkflow, createCopyWorkflow, searchText, alphabeticalRows} from './workflow.js';
 import {stepTrait} from './mechanics.js';
 import {actorActions} from './actor-actions.js';
@@ -15,13 +15,15 @@ let sequence = 0;
 
 /** The character sheet: documents, saving and windows. What it shows lives in sheet-board.js. */
 export async function mountActorSheet(block, system = {}) {
-  const {root, context, api, signal} = block, doc = root.ownerDocument;
+  const {root, context, api, signal, sheet: window} = block, doc = root.ownerDocument;
   const t = (key, params) => api.i18n.t(key, params);
-  let view = await api.actors.sheet(context.actorId, context.tokenId ? {tokenId: context.tokenId} : {});
-  if (signal.aborted) return;
+  // The window reads its document again after every change, also one presented to this member.
+  const shown = () => ({...window.actor, data: window.data, canEdit: window.canEdit});
+  const read = () => window.canEdit ? api.actors.sheet(context.actorId, context.tokenId ? {tokenId: context.tokenId} : {}) : shown();
+  let view = shown();
   const blank = !view.data || !Object.keys(view.data).length, initial = blank ? createSheet({actorType: view.actorType}) : view.data;
   if (blank && view.actorType === 'npc') initial.profile.kind = 'extra';
-  let draft = normalizeSheet(initial), name = view.name, uploading = false, refreshing = false, held = 0, stale = false, board;
+  let draft = normalizeSheet(initial), name = view.name, uploading = false, held = 0, stale = false, board;
   const work = new Set(), modals = new Set(), editors = new Set(), prefix = `gws-${++sequence}`;
   const shell = el(doc, 'form', 'gws-sheet gws-board'), notice = el(doc, 'p', 'gws-notice');
   shell.setAttribute('translate', 'no'); shell.noValidate = true; shell.onsubmit = event => event.preventDefault();
@@ -70,7 +72,7 @@ export async function mountActorSheet(block, system = {}) {
     await reread();
   }});
   async function reread() {
-    view = await api.actors.sheet(context.actorId, context.tokenId ? {tokenId: context.tokenId} : {}); if (signal.aborted) return;
+    view = await read(); if (signal.aborted) return;
     draft = normalizeSheet(view.data); name = view.name; render();
   }
   async function tracked(run, source) {
@@ -121,14 +123,14 @@ export async function mountActorSheet(block, system = {}) {
     };return wrap;
   }
   const section = (label, className = '') => {const node = el(doc, 'section', `gws-section ${className}`); node.append(el(doc, 'h3', '', label)); return node;};
-  function modal(title) {
+  function modal(title, {width} = {}) {
     const opener = actionSource || doc.activeElement, entryId = opener?.closest('[data-entry-id]')?.dataset.entryId;
     const label = opener?.getAttribute('aria-label') || opener?.textContent, path = opener?.dataset.gwsPath, key = opener?.dataset.gwsKey;
-    const node = openModal(api, doc, title, signal, () => t('common.close')); modals.add(node);
+    const node = system.openModal(title, {signal, width}); modals.add(node);
     const message = el(doc, 'p', 'gws-notice gws-modal-notice'); message.setAttribute('role', 'alert'); message.hidden = true; node.append(message);
     // A conflict blocks closing the actor, but its editor may close so the
     // user can reach Reload without discarding the actor's unsaved draft.
-    node.addEventListener('gravewright:sheet-flush', event => event.detail.waitUntil(queue.conflicted ? Promise.resolve() : queue.flush()));
+    node.beforeClose(() => queue.conflicted ? undefined : queue.flush());
     node.addEventListener('close', () => {
       modals.delete(node); render();
       queueMicrotask(() => {
@@ -147,14 +149,14 @@ export async function mountActorSheet(block, system = {}) {
   }
   function confirmReload() {
     ask(() => t('sheet.reload'), () => t('common.conflict'), () => t('sheet.reload'), async () => {
-      const current = await api.actors.sheet(context.actorId, context.tokenId ? {tokenId: context.tokenId} : {});
+      const current = await read();
       view = current; draft = normalizeSheet(current.data); name = current.name; queue.reset(); notice.hidden = true; render();
     });
   }
   async function upload(kind, file) {
     if (!file || !canEdit()) return;
     await queue.flush(); uploading = true; render();
-    try {await block.host.call('actor.image.upload', {id: context.actorId, kind, file}); await reread();}
+    try {await api.actors.uploadImage({id: context.actorId, kind, file}); await reread();}
     finally {uploading = false; render();}
   }
   function openImages() {
@@ -198,7 +200,7 @@ export async function mountActorSheet(block, system = {}) {
   }
   /** Reading shows what the item has; every field is one pencil away. */
   function openItem(collection, entry, edit) {
-    const node = modal(() => t(`item.type.${entry.type}`)), body = el(doc, 'div', 'gws-modal-body'); node.dataset.gwsItem = entry.id;
+    const node = modal(() => t(`item.type.${entry.type}`), {width: 600}), body = el(doc, 'div', 'gws-modal-body'); node.dataset.gwsItem = entry.id;
     const row = () => draft[collection].find(candidate => candidate.id === entry.id);
     const editor = itemEditor({doc, t, getLocale: () => api.i18n.locale, type: entry.type, data: () => row()?.data || {}, name: () => row()?.name || '', canEdit, signal, embedded: true, mode: edit && canEdit() ? 'edit' : 'read',
       skills: alphabeticalRows(draft.skills, api.i18n.locale), pools: draft.arcanePools, powers: draft.powers,
@@ -209,9 +211,9 @@ export async function mountActorSheet(block, system = {}) {
         if (path === 'equipped') item.equipped = value;
         if (path === 'img') item.img = value;
       })});
-    node.addEventListener('gravewright:sheet-flush', event => {
-      if (!editor.validate?.({focus: true})) event.detail.waitUntil(Promise.reject(new Error(t('common.saveError'))));
-      else event.detail.waitUntil(queue.flush());
+    node.beforeClose(() => {
+      if (!editor.validate?.({focus: true})) throw new Error(t('common.saveError'));
+      return queue.flush();
     });
     const footer = el(doc, 'footer', 'gws-modal-footer'); footer.append(button(() => t('common.done'), () => node.close()));
     editors.add(editor); body.append(editor, footer); node.append(body);
@@ -237,9 +239,7 @@ export async function mountActorSheet(block, system = {}) {
   async function chooseItem(types) {
     const node = modal( () => t('sheet.itemLibrary')), body = el(doc, 'div', 'gws-modal-body'); node.dataset.gwsPicker = 'library'; node.append(body);
     const additions = new Set();
-    node.addEventListener('gravewright:sheet-flush', event => event.detail.waitUntil((async () => {
-      while (additions.size) await Promise.all([...additions]);
-    })()));
+    node.beforeClose(async () => {while (additions.size) await Promise.all([...additions]);});
     const toolbar = el(doc, 'div', 'gws-toolbar'), search = el(doc, 'input'); search.type = 'search'; bindTranslation(search, 'placeholder', () => t('common.search')); bindTranslation(search, 'aria-label', () => t('common.search'));
     const filter = el(doc, 'select'); bindTranslation(filter, 'aria-label', () => t('common.type')); filter.dataset.gwsFilter = 'library';
     const all = el(doc, 'option', '', () => t('sheet.allTypes')); all.value = ''; filter.append(all);
@@ -294,7 +294,7 @@ export async function mountActorSheet(block, system = {}) {
   }
   function createNativeItem(types, {library = context.role === 'gm'} = {}) {
     if (!canEdit() || library && context.role !== 'gm') return;
-    const node = modal( () => t(library ? 'sheet.createItem' : 'sheet.createOwnedTitle')), body = el(doc, 'form', 'gws-modal-body'), choice = el(doc, 'label', 'gws-field', () => t('common.type')), select = el(doc, 'select');
+    const node = modal( () => t(library ? 'sheet.createItem' : 'sheet.createOwnedTitle'), {width: 600}), body = el(doc, 'form', 'gws-modal-body'), choice = el(doc, 'label', 'gws-field', () => t('common.type')), select = el(doc, 'select');
     node.dataset.gwsCreate = library ? 'library' : 'owned'; body.noValidate = true;
     for (const type of types) {const option = el(doc, 'option', '', () => t(`item.type.${type}`)); option.value = type; bindTranslation(option,'data-gws-sort-name',()=>t(`item.type.${type}`)); select.append(option);} bindNameOrder(select,()=>api.i18n.locale); choice.append(select); body.append(choice);
     const holder = el(doc, 'div'); body.append(holder);
@@ -306,7 +306,7 @@ export async function mountActorSheet(block, system = {}) {
         const result = await api.items.create(input, options); return result.item || await api.items.get(result.id);
       }, append: appendItem, flush: () => queue.flush(),
     });
-    node.addEventListener('gravewright:sheet-flush', event => {if (creation) event.detail.waitUntil(creation);});
+    node.beforeClose(() => creation);
     function editor() {
       data = drafts.get(type) || createItemSheet(type); drafts.set(type, data);
       currentEditor = itemEditor({doc, t, type, data: () => data, name: () => itemName, canEdit: () => !workflow.started, signal, embedded: true, mode: 'edit', toggle: false,
@@ -343,16 +343,16 @@ export async function mountActorSheet(block, system = {}) {
     body.addEventListener('keydown', event => {if (event.key === 'Enter' && event.target.localName === 'input') {event.preventDefault(); if (!submit.disabled) submit.click();}});
     node.append(body); holder.querySelector('[data-gws-item-field="core.name"]')?.focus();
   }
-  // Copy only documents read through the current table's authorized native API.
+  // Copy only documents read through the table's own API, which refuses those of another table.
   let drops = Promise.resolve();
-  const dropTarget = root.closest('.gw-window,.item-sheet') || shell;
+  const dropTarget = window.root;
   dropTarget.addEventListener('dragover', event => {if (canEdit() && [...event.dataTransfer.types].includes('application/x-gravewright-item')) {event.preventDefault(); event.dataTransfer.dropEffect = 'copy';}}, {signal});
   dropTarget.addEventListener('drop', event => {
     if (!canEdit() || ![...event.dataTransfer.types].includes('application/x-gravewright-item')) return;
     event.preventDefault(); const raw = event.dataTransfer.getData('application/x-gravewright-item');
     drops = drops.catch(() => {}).then(async () => {
       const reference = JSON.parse(raw);
-      if (reference.tableId !== context.tableId || typeof reference.id !== 'string') throw new Error('unsupported_item');
+      if (typeof reference?.id !== 'string') throw new Error('unsupported_item');
       const item = await api.items.get(reference.id);
       if (signal.aborted) return;
       if (!item.canOpen || item.systemId && item.systemId !== context.systemId || !canonicalItemType(item.type)) throw new Error('unsupported_item');
@@ -360,15 +360,15 @@ export async function mountActorSheet(block, system = {}) {
     }); drops.catch(() => {if (!signal.aborted) {bindTranslation(notice, 'textContent', () => t('sheet.dropRejected')); notice.hidden = false;}});
   }, {signal});
   async function flushAll() {let current; do {current = drops; await current.catch(() => {}); await Promise.all([...work]); await queue.flush();} while (current !== drops || work.size);}
-  root.closest('.gw-window,.item-sheet')?.addEventListener('gravewright:sheet-flush', event => event.detail.waitUntil(flushAll()), {signal});
-  const unsubscribe = api.events.on('actors.changed', async () => {
-    if (signal.aborted || queue.dirty || queue.pending || uploading || work.size || modals.size || held || refreshing) return;
-    refreshing = true;
-    try {
-      const current = await api.actors.sheet(context.actorId, context.tokenId ? {tokenId: context.tokenId} : {});
-      if (!signal.aborted && !queue.dirty && !queue.pending && !work.size && !modals.size && !held && (current.version !== view.version || current.sheetVersion !== view.sheetVersion)) {view = current; draft = normalizeSheet(current.data); name = current.name; render();}
-    } catch (error) {report(error);} finally {refreshing = false;}
-  });
+  window.beforeClose(flushAll);
+  /** Another change of the document: this window already read it. */
+  function refresh() {
+    if (signal.aborted || queue.dirty || queue.pending || uploading || work.size || modals.size || held) return;
+    const current = shown(), older = current.version < view.version || current.sheetVersion < view.sheetVersion;
+    if (older || current.version === view.version && current.sheetVersion === view.sheetVersion && current.canEdit === view.canEdit) return;
+    view = current; draft = normalizeSheet(current.data); name = current.name; render();
+  }
+  const changes = window.onChange(refresh);
   async function refreshSettings() {
     if(!settingsPending || refreshingSettings || signal.aborted || modals.size || work.size || uploading || held)return;
     refreshingSettings=true;
@@ -388,11 +388,11 @@ export async function mountActorSheet(block, system = {}) {
   let disposed=false;
   function dispose() {
     if(disposed)return;disposed=true;
-    if (typeof unsubscribe === 'function') unsubscribe();
+    changes.remove();
     if(typeof unsubscribeSettings==='function')unsubscribeSettings();
     unsubscribeLanguage?.();for (const node of modals) node.close(true);editors.clear();queue.dispose();
   }
-  signal.addEventListener('abort',dispose,{once:true});block.onDispose?.(dispose);
+  signal.addEventListener('abort',dispose,{once:true});
   board = createBoard({doc, shell, t, api, context, signal, storage: system.storage, notice, actions, prefix, draft: () => draft, view: () => view, name: () => name, canEdit, rules: getRules, settings: () => system.settings?.current,
     changed, mark: () => queue.mark(), tracked, hold, field, saveLine, stepAttribute, editAttribute, replaceSheet, openItem, updateItem, duplicate, removeItem, removePool, toChat, openImages, openSettings, addItem: types => chooseItem(types)});
   if (blank && view.canEdit) board.startEditing();

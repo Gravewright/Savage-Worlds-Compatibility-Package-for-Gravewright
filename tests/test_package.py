@@ -25,7 +25,7 @@ class PackageTests(unittest.TestCase):
         shutil.copytree(ROOT / 'server' / 'gravewright_swade',
                         self.root / 'server' / 'gravewright_swade',
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-        for name in ('main.js', 'sheet.js', 'item-editor.js'):
+        for name in ('main.js', 'host.js', 'sheet.js', 'item-editor.js'):
             (self.root / name).write_text('export default {};\n', encoding='utf-8')
         (self.root / 'styles.css').write_text('.swade {}\n', encoding='utf-8')
         (self.root / 'sheet.css').write_text('.swade {}\n', encoding='utf-8')

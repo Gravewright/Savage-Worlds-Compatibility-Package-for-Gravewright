@@ -27,6 +27,7 @@ export function bindTranslation(node, property, getText) {
     translations.get(node)?.delete(property);
     if (property === 'textContent') node.textContent = getText;
     else if (property === 'value') node.value = getText;
+    else if (property === 'windowTitle') node.rename(getText);
     else node.setAttribute(property, getText);
     return node;
   }
@@ -41,6 +42,7 @@ export function bindTranslation(node, property, getText) {
     else {node.textContent = value; binding.textNode = node.firstChild;}
   }
   else if (property === 'value') node.value = value;
+  else if (property === 'windowTitle') node.rename(value);
   else node.setAttribute(property, value);
   return node;
 }
@@ -107,50 +109,4 @@ export function icon(doc, name) {
   svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round'); svg.classList.add('gws-icon');
   for (const d of PATHS[name] || PATHS.star) { const path = doc.createElementNS(svg.namespaceURI, 'path'); path.setAttribute('d', d); svg.append(path); }
   return svg;
-}
-
-let modalSequence = 0;
-export function openModal(api, doc, title, signal, closeLabel) {
-  const section = el(doc, 'section', 'gws-modal'); section.setAttribute('translate', 'no');
-  bindTranslation(section, 'aria-label', title); section.dataset.movable = '';
-  const header = el(doc, 'header', 'gws-modal-title'); header.dataset.moveHandle = '';
-  const heading = el(doc, 'h2', '', title), close = el(doc, 'button', 'gws-button gws-modal-close', '×');
-  heading.id = `gws-modal-heading-${++modalSequence}`; section.setAttribute('aria-labelledby', heading.id);
-  close.type = 'button'; bindTranslation(close, 'aria-label', closeLabel); close.onclick = () => section.close();
-  header.append(heading, close); section.append(header);
-  const opener = doc.activeElement, abort = () => section.close(true);
-  let selection;
-  try {
-    if (typeof opener?.selectionStart === 'number') selection = {start: opener.selectionStart, end: opener.selectionEnd, direction: opener.selectionDirection, value: opener.value};
-  } catch { /* Number and file inputs do not expose a text selection. */ }
-  signal?.addEventListener('abort', abort, {once: true});
-  section.addEventListener('close', () => {
-    signal?.removeEventListener('abort', abort);
-    queueMicrotask(() => {
-      if (!opener?.isConnected || opener.closest('[inert]') || opener.disabled) return;
-      opener.focus({preventScroll: true});
-      if (selection && opener.value === selection.value) opener.setSelectionRange?.(selection.start, selection.end, selection.direction);
-    });
-  }, {once: true});
-  const mounted = api.ui.openModal(section, {nested: true});
-  // Preserve native Escape, coalescing, flush rejection and forced-close behavior.
-  const nativeClose = section.close.bind(section);
-  section.close = force => {
-    const result = nativeClose(force);
-    if (force !== true && result?.then) {
-      close.setAttribute('aria-busy', 'true');
-      const finished = () => close.removeAttribute?.('aria-busy');
-      void Promise.resolve(result).then(finished, finished);
-    }
-    return result;
-  };
-  queueMicrotask(() => {
-    if (!section.isConnected || section.closest('[inert]')) return;
-    // Callers may already have focused Cancel or a specific field after adding
-    // the modal body; the default must not move focus away from that control.
-    if (doc.activeElement !== close && section.contains?.(doc.activeElement)) return;
-    const controls = [...section.querySelectorAll('[data-gws-autofocus]'), ...section.querySelectorAll('input,textarea,select')];
-    controls.find(control => !control.disabled && control.getClientRects().length)?.focus();
-  });
-  return mounted;
 }

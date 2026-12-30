@@ -4,7 +4,7 @@ import {existsSync, readFileSync, readdirSync} from 'node:fs';
 import {dirname, extname, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createSheet, createItemSheet, COLLECTIONS, ITEM_TYPE_IDS} from '../model.js';
-import {openModal} from '../ui.js';
+import {openModal} from '../host.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const excluded = new Set(['tests', 'scripts', 'dist', 'node_modules', '.git', '.venv', '__pycache__']);
@@ -29,7 +29,7 @@ test('package markup and controls use native modals without browser dialogs', ()
     /\b(?:window|globalThis|self)\s*(?:\.\s*|\[\s*['"])(?:alert|confirm|prompt)\b/,
   ];
   for (const path of runtime) for (const pattern of forbidden) {
-    assert.doesNotMatch(read(path), pattern, `${relative(root, path)} must use api.ui.openModal`);
+    assert.doesNotMatch(read(path), pattern, `${relative(root, path)} must use api.screen.modal`);
   }
 });
 
@@ -48,9 +48,6 @@ test('runtime imports resolve inside this package and use no host implementation
 
 test('runtime uses the public SDK rather than hardcoded host transport or asset URLs', () => {
   for (const path of runtime.filter(path => path.endsWith('.js'))) {
-    // Only owner-authorized migration uses the documented host management API.
-    // Its exact endpoints, CSRF and origin restrictions have dedicated tests.
-    if (relative(root, path) === 'legacy.js') continue;
     assert.doesNotMatch(read(path), /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource)\s*\(/, `${relative(root, path)} bypasses the host SDK`);
     assert.doesNotMatch(read(path), /['"`]\/+(?:api|static)\//, `${relative(root, path)} hardcodes a host implementation path`);
   }
@@ -68,49 +65,94 @@ test('manifest and default structures provide empty sheets and templates only', 
   for (const directory of ['content', 'compendiums', 'catalogs', 'rules']) assert.equal(existsSync(join(root, directory)), false);
 });
 
-class Element {
-  constructor(tag) { this.localName = tag; this.children = []; this.dataset = {}; this.listeners = new Map(); this.isConnected = false; }
-  setAttribute(name, value) { (this.attributes ??= {})[name] = value; }
+class Element extends EventTarget {
+  constructor(tag) { super(); this.localName = tag; this.children = []; this.dataset = {}; this.attributes = {}; this.classList = {add() {}}; this.isConnected = true; }
+  setAttribute(name, value) { this.attributes[name] = value; }
   append(...children) { this.children.push(...children); }
-  addEventListener(name, callback) { this.listeners.set(name, callback); }
-  removeEventListener(name, callback) { if (this.listeners.get(name) === callback) this.listeners.delete(name); }
+  contains() { return false; }
   closest() { return null; }
+  querySelector(selector) { return selector === '[role=alert]' ? this.alert ?? null : null; }
   querySelectorAll() { return this.controls ?? []; }
 }
 
-test('modal helper delegates a section to the SDK, restores focus and closes on abort', async () => {
-  for (const abort of [false, true]) {
-    let focused = 0, initialFocus = 0, opened, forced;
-    const created = [];
-    const doc = {activeElement: {isConnected: true, closest() { return null; }, focus() { focused++; }}, createElement(tag) {
-      created.push(tag); return new Element(tag);
-    }};
-    const controller = new AbortController();
-    const api = {ui: {openModal(element, options) {
-      opened = {element, options};
-      element.isConnected = true;
-      element.close = force => { forced = force; element.isConnected = false; element.listeners.get('close')?.(); };
-      return element;
-    }}};
-    const modal = openModal(api, doc, 'Custom title', controller.signal, 'Close');
-    assert.equal(modal, opened.element);
-    assert.equal(modal.localName, 'section');
-    assert.deepEqual(opened.options, {nested: true});
-    assert.equal(modal.attributes['aria-label'], 'Custom title');
-    assert.equal(created.includes('dialog'), false);
-    modal.controls = [{disabled: false, getClientRects() { return [{}]; }, focus() { initialFocus++; }}];
-    await Promise.resolve();
-    assert.equal(initialFocus, 1);
-    if (abort) controller.abort();
-    else modal.children[0].children[1].onclick();
-    await Promise.resolve();
-    assert.equal(forced, abort ? true : undefined);
-    assert.equal(focused, 1);
-  }
+/** The part of api.screen the package uses, with the rules the module API documents. */
+function windows() {
+  const opened = [];
+  return {opened, modal(options) {
+    const root = new Element('div'), row = {options, root, open: true};
+    const handle = {update(next) { Object.assign(row.options, next); }, style(...styles) { row.styles = styles; return handle; },
+      close(force) {
+        const leave = () => {if (row.open) {row.open = false; root.isConnected = false; options.onClose?.();} return true;};
+        if (!row.open || force === true) return Promise.resolve(leave());
+        const answer = row.asking ?? options.canClose?.() ?? true;
+        if (typeof answer?.then !== 'function') return Promise.resolve(answer === false ? false : leave());
+        return row.asking ??= answer.then(yes => yes === false ? false : leave()).finally(() => {row.asking = undefined;});
+      }};
+    options.render(root); opened.push(row); row.handle = handle;
+    return handle;
+  }};
+}
+const turn = () => new Promise(resolve => setTimeout(resolve, 0));
+
+async function inWindow(run) {
+  let focused = 0;
+  const opener = {isConnected: true, closest() { return null; }, focus() { focused++; }};
+  const before = globalThis.document;
+  globalThis.document = {activeElement: opener, createElement: tag => new Element(tag)};
+  const screen = windows(), controller = new AbortController();
+  try { await run({system: {api: {screen, signal: controller.signal}, styles: ['a style']}, screen, controller, focused: () => focused}); }
+  finally { globalThis.document = before; }
+}
+
+test('a window takes the first field, gives the focus back and closes with its caller', async () => {
+  for (const abort of [false, true]) await inWindow(async ({system, screen, controller, focused}) => {
+    let first = 0, closed = 0;
+    const body = openModal(system, 'Custom title', {signal: controller.signal, width: 460}), [row] = screen.opened;
+    assert.equal(row.options.title, 'Custom title');
+    assert.equal(row.options.width, 460);
+    assert.deepEqual(row.styles, ['a style']);
+    body.controls = [{disabled: false, getClientRects() { return [{}]; }, focus() { first++; }}];
+    body.addEventListener('close', () => closed++);
+    await turn();
+    assert.equal(first, 1);
+    if (abort) controller.abort(); else row.handle.close();
+    await turn();
+    assert.equal(row.open, false);
+    assert.equal(closed, 1);
+    assert.equal(focused(), 1);
+  });
+});
+
+test('a window waits for a pending save, keeps what could not be saved and closes at once when forced', async () => {
+  await inWindow(async ({system, screen}) => {
+    const body = openModal(system, 'Autosave'), [row] = screen.opened;
+    let release, saves = 0;
+    body.beforeClose(() => { saves++; return new Promise(resolve => { release = resolve; }); });
+    row.handle.close(); row.handle.close();
+    assert.equal(row.open, true);
+    assert.equal(saves, 1, 'Closing twice saves once');
+    release(); await turn();
+    assert.equal(row.open, false);
+
+    const kept = openModal(system, 'Retry'), second = screen.opened[1];
+    kept.alert = {hidden: true, textContent: ''};
+    let offline = true;
+    kept.beforeClose(() => offline ? Promise.reject(Error('Offline')) : Promise.resolve());
+    await kept.close();
+    assert.equal(second.open, true);
+    assert.deepEqual(kept.alert, {hidden: false, textContent: 'Offline'});
+    offline = false; await kept.close();
+    assert.equal(second.open, false);
+
+    const forced = openModal(system, 'Forced'), third = screen.opened[2];
+    forced.beforeClose(() => new Promise(() => {}));
+    forced.close(true);
+    assert.equal(third.open, false);
+  });
 });
 
 function hostRoot() {
-  const isHost = path => existsSync(join(path, 'gravewright/modules/static/gravewright_modules/modal-api.js')) && existsSync(join(path, 'config/settings.py'));
+  const isHost = path => existsSync(join(path, 'gravewright/modules/static/gravewright_modules/screen.js')) && existsSync(join(path, 'config/settings.py'));
   if (process.env.GRAVEWRIGHT_TEST_HOST_ROOT) {
     const path = resolve(process.env.GRAVEWRIGHT_TEST_HOST_ROOT);
     assert.ok(isHost(path), 'GRAVEWRIGHT_TEST_HOST_ROOT must point to a Gravewright source checkout');

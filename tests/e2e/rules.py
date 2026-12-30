@@ -16,6 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from review_server import MODULE, default_archive, host_root, enter
 from swade import edit, edit_item, close_actor, close_item, open_actor, open_item, read_actor, start_fixture
+from windows import close_control
 
 
 LABELS = json.loads((MODULE / 'locales' / 'pt-BR.json').read_text(encoding='utf-8'))
@@ -35,7 +36,7 @@ def dismiss(page):
         if done.count():
             done.click()
         else:
-            modal.locator('.gws-modal-close').click()
+            close_control(modal).click()
         expect(modal).to_have_count(0)
 
 

@@ -75,7 +75,7 @@ def validate_source(root=ROOT, *, require_runtime=True):
         raise ValueError('Package identity or version mismatch')
     if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', manifest['version']):
         raise ValueError('Use a three-component numeric version')
-    if manifest['sdk'] != {'requires': '>=1.4.0 <2.0.0', 'tested': '1.4.0'}:
+    if manifest['sdk'] != {'requires': '>=1.0.0 <1.1.0', 'tested': '1.0.0'}:
         raise ValueError('Unexpected SDK contract')
     system = manifest['system']
     if [row['id'] for row in system['actorTypes']] != ['character', 'npc']:
@@ -86,7 +86,7 @@ def validate_source(root=ROOT, *, require_runtime=True):
     if 'content' in manifest:
         raise ValueError('The system contains structures and automation, never compendiums')
     if 'django' in manifest:
-        raise ValueError('The system must run entirely in the browser on the released VTT 0.5.0')
+        raise ValueError('The system must run entirely in the browser on the VTT')
     if system.get('combat') != {'formula':'0','manualInput':'number','showRoll':False,'requiresProvider':False}:
         raise ValueError('SWADE owns card initiative without a required server provider')
     catalogs = load_locales(root)
@@ -98,7 +98,7 @@ def validate_source(root=ROOT, *, require_runtime=True):
     files = runtime_files(root)
     required = {'manifest.json', 'model.js', 'LICENSE.md', 'NOTICE.md'}
     if require_runtime:
-        required |= {'main.js', 'sheet.js', 'item-editor.js', 'styles.css', 'sheet.css', 'tracker.css', 'locales.json'}
+        required |= {'main.js', 'host.js', 'sheet.js', 'item-editor.js', 'styles.css', 'sheet.css', 'tracker.css', 'locales.json'}
     if not required <= files.keys():
         raise ValueError(f'Missing package files: {sorted(required - files.keys())}')
     if require_runtime and read_json(root / 'locales.json') != catalogs:

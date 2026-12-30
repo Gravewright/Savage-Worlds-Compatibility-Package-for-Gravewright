@@ -1,8 +1,7 @@
-import {el, openModal, bindTranslation, refreshTranslations} from './ui.js';
+import {el, bindTranslation, refreshTranslations} from './ui.js';
 import {RULE_DEFAULTS} from './settings.js';
 import {createDeckImporter, validateDeckCatalog} from './deck-importer.js';
 import {PUBLIC_PACKAGE_NAME, OFFICIAL_LOGO, PERMISSION_NOTICE} from './permission.js';
-import {openLegacyMigration} from './legacy-ui.js';
 
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
@@ -11,11 +10,7 @@ export async function openCustomization(context, system, {setup = false} = {}) {
   if (system.customization?.isConnected) {system.customization.querySelector('button')?.focus();return system.customization;}
   const {api,assets,signal} = context, t = system.t, doc = globalThis.document;
   await system.settings.refresh();
-  if (system.compatibility) {
-    try {await system.compatibility.refresh();}
-    catch (error) {if (signal.aborted || error.code === 'cancelled') throw error;}
-  }
-  const modal = openModal(api,doc,()=>t(setup ? 'settings.setupTitle' : 'settings.title'),signal,()=>t('common.close'));
+  const modal = system.openModal(()=>t(setup ? 'settings.setupTitle' : 'settings.title'),{signal,width:640});
   modal.classList.add('gws-customization'); system.customization = modal; modal.dataset.gwsSetup = String(setup);
   const isGM = system.settings.isGM, body = el(doc,'div','gws-modal-body'), notice = el(doc,'p','gws-customize-notice'), content = el(doc,'div','gws-customize-content');
   notice.setAttribute('role','status'); notice.hidden = true;
@@ -32,7 +27,7 @@ export async function openCustomization(context, system, {setup = false} = {}) {
   const changed = () => !same(draft.currency,base.currency) || !same(draft.rules,base.rules) || choice !== suggested();
   function message(key, params) {
     notice.hidden = !key; if (!key) return;
-    bindTranslation(notice,'textContent',()=>t(key,params)); notice.setAttribute('role',/error|conflict|hostUpdate/.test(key) ? 'alert' : 'status');
+    bindTranslation(notice,'textContent',()=>t(key,params)); notice.setAttribute('role',/error|conflict/.test(key) ? 'alert' : 'status');
   }
   function update() {
     modal.setAttribute('aria-busy',String(busy));
@@ -48,7 +43,7 @@ export async function openCustomization(context, system, {setup = false} = {}) {
     busy = true; message(''); update(); work = Promise.resolve().then(task);
     try {await work;} catch (error) {
       conflict = error.code === 'conflict';
-      message({conflict:'settings.conflict',cancelled:'settings.importPaused','host-update-required':'settings.hostUpdateRequired'}[error.code] ?? 'settings.error');
+      message({conflict:'settings.conflict',cancelled:'settings.importPaused'}[error.code] ?? 'settings.error');
     } finally {work = null; cancelImport = null; busy = false; progress?.remove(); progress = null; if (modal.isConnected) update();}
   }
   const writable = node => {node.dataset.gwsReadOnly = String(!isGM); node.disabled = !isGM; return node;};
@@ -59,7 +54,7 @@ export async function openCustomization(context, system, {setup = false} = {}) {
     label.append(input,el(doc,'span','',()=>t(key))); return label;
   }
   function preview(theme) {
-    const window = openModal(api,doc,()=>t(theme.titleKey),signal,()=>t('common.close')); window.classList.add('gws-deck-preview');
+    const window = system.openModal(()=>t(theme.titleKey),{signal,width:940}); window.classList.add('gws-deck-preview');
     previews.add(window); window.addEventListener('close',()=>previews.delete(window),{once:true});
     const grid = el(doc,'div','gws-modal-body gws-card-gallery');
     for (const card of theme.cards) {const figure = el(doc,'figure','gws-card-preview'), img = el(doc,'img'); img.src = assets.url(card.front); img.alt = card.name; img.loading = 'lazy'; figure.append(img,el(doc,'figcaption','',card.name)); grid.append(figure);}
@@ -131,13 +126,6 @@ export async function openCustomization(context, system, {setup = false} = {}) {
     const permission = el(doc,'p','gws-permission-notice',PERMISSION_NOTICE); permission.lang = 'en'; permission.setAttribute('translate','no');
     const website = el(doc,'a','gws-button',()=>t('permission.officialRules')); website.href = 'https://peginc.com/'; website.target = '_blank'; website.rel = 'noopener noreferrer';
     copy.append(permission,website); section.append(logo,copy); content.append(section);
-    const previous = system.compatibility?.current;
-    if (previous && previous.state !== 'absent') {
-      const migration = el(doc,'section','gws-settings-group'), open = el(doc,'button','gws-button',()=>t('legacy.title')); open.type = 'button'; open.onclick = () => openLegacyMigration(context,system);
-      migration.dataset.gwsLegacyMigration = '';
-      migration.append(el(doc,'p','',()=>t(previous.active ? 'legacy.active' : previous.active === false ? 'legacy.inactive' : 'legacy.unknown')),open);
-      content.append(migration);
-    }
   }
   function render() {
     content.replaceChildren();
@@ -158,11 +146,10 @@ export async function openCustomization(context, system, {setup = false} = {}) {
     reset(); render();
   }), system.subscribeLanguage?.(() => {
     refreshTranslations(modal); for (const window of previews) if (window.isConnected) refreshTranslations(window);
-  }), system.compatibility?.subscribe(() => {if (modal.isConnected && !busy && tab === 'about' && !content.contains(doc.activeElement)) render();})];
+  })];
   const release = () => {for (const callback of releases) callback?.();};
-  modal.addEventListener('gravewright:sheet-flush',event => event.detail?.waitUntil?.(work ?? Promise.resolve()));
+  modal.beforeClose(() => work ?? undefined);
   modal.addEventListener('close',() => {release(); cancelImport?.abort(); if (system.customization === modal) system.customization = null;},{once:true});
-  context.onDispose?.(() => {release(); modal.close(true);});
   render();
   try {catalog = validateDeckCatalog(await assets.json('assets/action-decks/catalogue.json')); decks = (await api.cards.state()).decks; reset(); render();}
   catch {message('settings.error');}
@@ -171,17 +158,23 @@ export async function openCustomization(context, system, {setup = false} = {}) {
   return modal;
 }
 
-/** Open the first configuration once the table is ready and its entry window is closed. */
-export function openFirstSetup(context, system, {doc = globalThis.document, limit = 5000} = {}) {
-  if (!system.settings.isGM || system.settings.revision !== null) return () => {};
-  const started = Date.now(); let timer;
-  const stop = () => {clearTimeout(timer); context.signal.removeEventListener('abort',stop);};
-  context.signal.addEventListener('abort',stop,{once:true});
-  const attempt = () => {
-    if (context.signal.aborted || system.settings.revision !== null) return stop();
-    const entering = doc.querySelector('.entry-preferences-modal') || !doc.querySelector('[data-onboarding-ready=true]') && Date.now() - started < limit;
-    if (entering) {timer = setTimeout(attempt,250); return;}
-    stop(); void openCustomization(context,system,{setup:true}).catch(() => {});
-  };
-  attempt(); return stop;
+/** The button of the table's preferences. */
+export function addSettingsSection(context, system) {
+  const {api} = context, {t} = system, doc = globalThis.document;
+  api.settings.addSection(root => {
+    const button = el(doc,'button','gws-settings-open',()=>t('settings.title')), notice = el(doc,'p','gws-field-error'); button.type = 'button';
+    notice.setAttribute('role','alert'); notice.hidden = true; root.append(button,notice);
+    button.onclick = async () => {
+      button.disabled = true; notice.hidden = true;
+      try {await openCustomization(context,system);} catch {if (!context.signal.aborted) {bindTranslation(notice,'textContent',()=>t('settings.loadError')); notice.hidden = false;}}
+      finally {button.disabled = false;}
+    };
+    return system.subscribeLanguage(() => refreshTranslations(root));
+  },{for:'everyone'}).style(...system.styles);
+}
+
+/** Open the first configuration of the table to its GM. */
+export function openFirstSetup(context, system) {
+  if (!system.settings.isGM || system.settings.revision !== null) return;
+  void openCustomization(context, system, {setup:true}).catch(() => {});
 }

@@ -927,16 +927,10 @@ test('a rejected sheet CAS rebases clock changes on current data with a new rece
   assert.equal(f.count.nextTurn,1);assert.equal(requests.length,2);assert.notEqual(requests[0],requests[1]);
 });
 
-test('only the GM may advance package clocks, and compatibility failures block before native commands or reservations', async () => {
+test('only the GM may advance package clocks', async () => {
   const player=playingFixture({isGM:false});
   await assert.rejects(player.controller().next(),{code:'permission_denied'});
   assert.equal(player.count.nextTurn,0);assert.equal(player.storage.user.values.size,0);
-  const f=playingFixture(), before=copy([...f.storage.table.values]);
-  const controller=createTrackerController({api:f.api,storage:f.storage,sceneId:'scene',
-    compatibility:{async assertReady(){throw fail('legacy-server-active');}}});
-  await assert.rejects(controller.next(),{code:'legacy-server-active'});
-  assert.equal(f.count.nextTurn,0);assert.deepEqual([...f.storage.table.values],before);
-  assert.equal(f.storage.user.values.size,0);
 });
 
 test('linked tokens tick one shared actor while an independent snapshot retains its own clock instance', async () => {

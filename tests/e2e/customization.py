@@ -9,6 +9,7 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 from review_server import MODULE, default_archive, host_root, enter
 from swade import edit, fingerprint, start_fixture, open_actor, close_actor
+from windows import close_control, title_of
 from tracker import show_tracker, assert_front_images
 
 LABELS = json.loads((MODULE / 'locales' / 'pt-BR.json').read_text(encoding='utf-8'))
@@ -16,10 +17,8 @@ SCOPED_API = '**/api/tables/*/modules/gravewright.savage-worlds/api'
 
 def open_customization(page):
     page.locator('.game-menubar__logo').click()
-    page.locator('.house-menu__section').nth(1).click()
-    customize=page.locator('[data-module-customize="gravewright.savage-worlds"]')
-    expect(customize).to_be_visible(timeout=15000)
-    customize.click()
+    page.locator('[data-house-section=preferences]').click()
+    page.locator('.gws-settings-open').click()
     modal=page.locator('.gws-customization')
     expect(modal).to_be_visible(timeout=15000)
     expect(modal.locator('.gws-deck-option')).to_have_count(3)
@@ -27,7 +26,7 @@ def open_customization(page):
     return modal
 
 def close_customization(page, modal):
-    modal.locator('.gws-modal-close').click()
+    close_control(modal).click()
     expect(modal).to_have_count(0)
     page.locator('.house-menu__close').click()
 
@@ -51,17 +50,17 @@ def smoke(seed, output):
         # A new table opens its first configuration for the GM only.
         modal=gm.locator('.gws-customization[data-gws-setup="true"]')
         expect(modal).to_be_visible(timeout=15000)
-        expect(modal.locator('.gws-modal-title h2')).to_have_text(LABELS['settings.setupTitle'])
+        expect(title_of(modal)).to_have_text(LABELS['settings.setupTitle'])
         expect(modal.locator('[data-gws-save]')).to_be_focused()
         gm.screenshot(path=str(output/'first-setup.png'))
         assert player.locator('.gws-customization').count()==0
         # Closing it configures nothing; the next visit asks again.
-        modal.locator('.gws-modal-close').click();expect(modal).to_have_count(0)
+        close_control(modal).click();expect(modal).to_have_count(0)
         gm.reload();enter(gm);expect(modal).to_be_visible(timeout=15000)
         assert gm.evaluate('async()=>(await gravewright.cards.state()).decks.length')==0
         modal.get_by_role('button',name=LABELS['settings.preview'],exact=True).first.click()
         preview=gm.locator('.gws-deck-preview');expect(preview.locator('figure')).to_have_count(54)
-        preview.locator('.gws-modal-close').click();expect(preview).to_have_count(0)
+        close_control(preview).click();expect(preview).to_have_count(0)
         imported=[]
         lost={'done':False}
         def lose_definition(route):
@@ -123,7 +122,7 @@ def smoke(seed, output):
         expect(modal.locator('[data-gws-currency-label]')).to_be_disabled()
         expect(modal.get_by_label(LABELS['settings.usePowerPoints'],exact=True)).not_to_be_checked()
         close_customization(player,modal)
-        # Default chosen through Customize is immediately usable by the tracker.
+        # The deck chosen in the settings is immediately usable by the tracker.
         gm.evaluate('async({actor,scene})=>await gravewright.combat.add({actorId:actor,sceneId:scene})',{'actor':seed['actor'],'scene':seed['scene']})
         tracker=show_tracker(gm);expect(tracker.locator('[data-gws-tracker-action="tracker.start"]')).to_be_enabled(timeout=10000)
         tracker.locator('[data-gws-tracker-action="tracker.start"]').click()
